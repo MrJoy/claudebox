@@ -1,6 +1,6 @@
 # History
 
-## Unreleased
+## 0.9.0 - 2026-12-02
 
 * **`PR_EXCLUDE` (launcher `--exclude`) leaves listed PRs out.** `--author MrJoy --exclude 1630,1754,1836,1837` reviews every open PR MrJoy opened except those four. It narrows whichever selector is set and never counts as one, so it combines with all six and with `--oldest-first`. The list takes the same comma or space form as `PR_IDS`, and a bad entry stops the container at startup with a message naming `PR_EXCLUDE`. Under `PR_IDS` an excluded number costs no `gh` request. The startup log names the excluded PRs once.
 * **`OLDEST_FIRST=1` (launcher `--oldest-first`) reviews the oldest PRs first.** Each cycle walks its candidates in ascending PR number, which is creation order because GitHub numbers a repo's PRs as they are opened. Without it, nothing changes: the list selectors go newest first, as `gh pr list` returns them, and `PR_IDS` keeps the order written. `updatedAt` plays no part, since every comment claudebox posts moves it. The list selectors still fetch the newest 100 open PRs, so in a larger repo the oldest are not candidates either way.
