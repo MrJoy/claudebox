@@ -13,7 +13,7 @@ an unguarded number field once produced a candidate PR literally named `null`.
 import json
 import subprocess
 from dataclasses import dataclass
-from typing import Any, Callable, List, Mapping
+from typing import Any, Callable, FrozenSet, List, Mapping
 
 import signals
 from common import ConfigError, log
@@ -44,8 +44,11 @@ def pr_truthy(value) -> bool:
     return (value or "").lower() in ("1", "true", "yes")
 
 
-def parse_pr_ids(raw: str) -> List[int]:
-    """Split a comma/whitespace-separated list into ints, refusing anything else."""
+def parse_pr_ids(raw: str, var: str = "PR_IDS") -> List[int]:
+    """Split a comma/whitespace-separated list into ints, refusing anything else.
+
+    var names the setting in the error, since PR_EXCLUDE takes the same list.
+    """
     out: List[int] = []
     for token in (raw or "").replace(",", " ").split():
         # ASCII digits only, which is what the shell's `*[!0-9]*` case guard
@@ -55,7 +58,7 @@ def parse_pr_ids(raw: str) -> List[int]:
         # non-ASCII decimal digits, so PR_IDS=١٢ would quietly review PR 12.
         if not (token.isascii() and token.isdigit()):
             raise ConfigError(
-                f"PR_IDS contains a non-numeric value: '{token}' (expected e.g. 12,15,20)"
+                f"{var} contains a non-numeric value: '{token}' (expected e.g. 12,15,20)"
             )
         out.append(int(token))
     return out
@@ -92,10 +95,20 @@ def resolve_pr_selection(env: Mapping[str, str]) -> str:
             "also be combined with PR_ASSIGNEE or PR_AUTHOR)."
         )
     selector = active[0]
-    # Validate the ID list up front so a bad value fails fast, not every cycle.
+    # Validate the ID lists up front so a bad value fails fast, not every cycle.
     if selector == "ids":
         parse_pr_ids(env.get("PR_IDS", ""))
+    excluded_prs(env)
     return selector
+
+
+def excluded_prs(env: Mapping[str, str]) -> FrozenSet[int]:
+    """The PR numbers PR_EXCLUDE takes out of whatever the selector found.
+
+    Not a selector: it narrows any of them, and it never counts toward the
+    exactly-one rule.
+    """
+    return frozenset(parse_pr_ids(env.get("PR_EXCLUDE", ""), "PR_EXCLUDE"))
 
 
 def wants_new(selector: str, env: Mapping[str, str]) -> bool:
@@ -106,7 +119,7 @@ def wants_new(selector: str, env: Mapping[str, str]) -> bool:
 
 
 def order_snapshots(snapshots: List[PRSnapshot], env: Mapping[str, str]) -> List[PRSnapshot]:
-    """The candidates in the order this run walks them.
+    """The candidates this run walks, minus PR_EXCLUDE, in walking order.
 
     Left alone by default: gh lists newest-created first, and PR_IDS keeps the
     operator's own order. OLDEST_FIRST sorts by PR number ascending. GitHub
@@ -114,9 +127,11 @@ def order_snapshots(snapshots: List[PRSnapshot], env: Mapping[str, str]) -> List
     and it needs no extra field that a PR object could arrive without. It is
     never updatedAt, which every claudebox comment moves.
     """
+    excluded = excluded_prs(env)
+    kept = [s for s in snapshots if s.number not in excluded]
     if pr_truthy(env.get("OLDEST_FIRST")):
-        return sorted(snapshots, key=lambda s: s.number)
-    return snapshots
+        return sorted(kept, key=lambda s: s.number)
+    return kept
 
 
 def pr_modes(payload: Any, plan_label: str) -> List[PRSnapshot]:
@@ -228,7 +243,12 @@ def enumerate_candidate_prs(
 
     if selector == "ids":
         out: List[PRSnapshot] = []
+        # Filtered before the lookups as well as after, so an excluded PR
+        # costs no gh request.
+        excluded = excluded_prs(env)
         for number in parse_pr_ids(env.get("PR_IDS", "")):
+            if number in excluded:
+                continue
             argv = [
                 "gh", "pr", "view", str(number), "-R", repo, "--json",
                 "number,labels,headRefOid,updatedAt",

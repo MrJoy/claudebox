@@ -965,6 +965,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     if gh.wants_new(selector, env):
         log(f"Selecting PRs created after {started_at}.")
+    excluded = gh.excluded_prs(env)
+    if excluded:
+        log("Excluding PRs: " + " ".join(str(n) for n in sorted(excluded)))
 
     cycles = 0
     while True:

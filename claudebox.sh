@@ -43,6 +43,7 @@ PR_AUTHOR=""
 PR_IDS=""
 PR_SEARCH=""
 PR_NEW=0
+PR_EXCLUDE=""
 OLDEST_FIRST=0
 PR_SEL_COUNT=0
 PR_SEL_NAMES=""
@@ -156,9 +157,13 @@ OPTIONS
   --new             Review open PRs created after this container started. The
                     cutoff is captured once at startup and resets on restart.
                     Combine with --assignee or --author to review only that
-                    user's new PRs. Otherwise provide exactly ONE of
+                    user's new PRs.
+                    Apart from that pairing, provide exactly ONE of
                     --all/--assignee/--author/--prs/--search/--new (here or via
-                    PR_* in the env file).
+                    PR_* in the env file). The two options below are not
+                    selectors and combine with any of them.
+  --exclude LIST    Never review these PR numbers (comma/space list, e.g.
+                    1630,1754), whichever selector found them.
   --oldest-first    Review PRs oldest-created first instead of newest first
                     (sorted by PR number, which GitHub assigns at creation).
   --persona LIST    Review with these adversarial personas only (comma list, or
@@ -208,6 +213,7 @@ EXAMPLES
   claudebox run --assignee alice --new                       # alice's PRs opened after startup
   claudebox run --author alice --new                         # PRs alice opened after startup
   claudebox run --all --oldest-first                         # every open PR, oldest first
+  claudebox run --author alice --exclude 1630,1754           # alice's PRs but those two
   ./claudebox.sh test --repo ~/src/myrepo                    # one-off foreground run
   ./claudebox.sh logs
   ./claudebox.sh stop
@@ -249,6 +255,7 @@ while [ $# -gt 0 ]; do
     --prs)         PR_IDS="${2:?--prs requires a comma/space list of PR numbers}"; PR_SEL_COUNT=$((PR_SEL_COUNT + 1)); PR_SEL_NAMES="$PR_SEL_NAMES --prs"; shift ;;
     --search)      PR_SEARCH="${2:?--search requires a gh search query}"; PR_SEL_COUNT=$((PR_SEL_COUNT + 1)); PR_SEL_NAMES="$PR_SEL_NAMES --search"; shift ;;
     --new)         PR_NEW=1 ;;
+    --exclude)     PR_EXCLUDE="${2:?--exclude requires a comma/space list of PR numbers}"; shift ;;
     --oldest-first) OLDEST_FIRST=1 ;;
     --persona)     PERSONAS="${2:?--persona requires a comma-separated list of persona names}"; shift ;;
     --max-concurrent-passes)
@@ -530,6 +537,7 @@ build_run_flags() {
   [ -n "$PR_IDS" ]      && RUN_FLAGS+=(-e "PR_IDS=$PR_IDS")
   [ -n "$PR_SEARCH" ]   && RUN_FLAGS+=(-e "PR_SEARCH=$PR_SEARCH")
   [ "$PR_NEW" = 1 ]     && RUN_FLAGS+=(-e "PR_NEW=1")
+  [ -n "$PR_EXCLUDE" ]  && RUN_FLAGS+=(-e "PR_EXCLUDE=$PR_EXCLUDE")
   [ "$OLDEST_FIRST" = 1 ] && RUN_FLAGS+=(-e "OLDEST_FIRST=1")
   [ -n "$PERSONAS" ]    && RUN_FLAGS+=(-e "PERSONAS=$PERSONAS")
   [ -n "$MAX_CONCURRENT_PASSES" ] && RUN_FLAGS+=(-e "MAX_CONCURRENT_PASSES=$MAX_CONCURRENT_PASSES")

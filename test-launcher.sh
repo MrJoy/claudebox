@@ -266,6 +266,19 @@ if selected "$L"; then
   expect "$L" 0 -- "PR_ALL=1" "!OLDEST_FIRST" "!ERROR:"
 fi
 
+L="selectors: --exclude passes PR_EXCLUDE beside a selector"
+if selected "$L"; then
+  launch "$L" 0 -- -- "${RUN[@]}" --author MrJoy --exclude 1630,1754,1836,1837
+  # The dry run prints argv through printf %q, which escapes each comma.
+  expect "$L" 0 -- "PR_AUTHOR=MrJoy" 'PR_EXCLUDE=1630\,1754\,1836\,1837' "!ERROR:"
+fi
+
+L="selectors: PR_EXCLUDE is absent without --exclude"
+if selected "$L"; then
+  launch "$L" 0 -- -- "${RUN[@]}" --all
+  expect "$L" 0 -- "PR_ALL=1" "!PR_EXCLUDE" "!ERROR:"
+fi
+
 L="selectors: --new combines with --assignee"
 if selected "$L"; then
   launch "$L" 0 -- -- "${RUN[@]}" --new --assignee alice

@@ -131,6 +131,19 @@ class SelectorTest(unittest.TestCase):
         with self.assertRaises(ConfigError):
             gh.resolve_pr_selection(dict(env, PR_ALL="1"))
 
+    def test_pr_exclude_is_not_a_selector(self):
+        # It narrows a selector, so it neither satisfies nor breaks exactly-one.
+        with self.assertRaises(ConfigError) as cm:
+            gh.resolve_pr_selection({"PR_EXCLUDE": "3"})
+        self.assertIn("no PR selector set", str(cm.exception))
+        self.assertEqual(
+            gh.resolve_pr_selection({"PR_AUTHOR": "me", "PR_EXCLUDE": "3,4"}), "author")
+
+    def test_bad_pr_exclude_fails_at_startup_naming_itself(self):
+        with self.assertRaises(ConfigError) as cm:
+            gh.resolve_pr_selection({"PR_ALL": "1", "PR_EXCLUDE": "3,#4"})
+        self.assertIn("PR_EXCLUDE", str(cm.exception))
+
     def test_pr_new_combines_with_author(self):
         # The same narrowing --assignee gets, and the same limit on it.
         env = {"PR_NEW": "1", "PR_AUTHOR": "me"}
@@ -298,6 +311,30 @@ class EnumerateTest(unittest.TestCase):
         got = gh.enumerate_candidate_prs(
             "ids", dict(self.ENV, PR_IDS="13,12", OLDEST_FIRST="0"), run=run)
         self.assertEqual([s.number for s in got], [13, 12])
+
+    def test_exclude_narrows_a_list_selector(self):
+        payload = [
+            {"number": n, "labels": [], "author": {"login": "MrJoy"}}
+            for n in (1837, 1836, 1800, 1754, 1630)
+        ] + [{"number": 1700, "labels": [], "author": {"login": "someone"}}]
+        run = runner(Result(0, json.dumps(payload)))
+        env = dict(self.ENV, PR_AUTHOR="mrjoy", PR_EXCLUDE="1630,1754,1836,1837")
+        got = gh.enumerate_candidate_prs("author", env, run=run)
+        self.assertEqual([s.number for s in got], [1800])
+
+    def test_exclude_combines_with_oldest_first(self):
+        run = runner(Result(0, json.dumps([{"number": n, "labels": []} for n in (30, 12, 21)])))
+        env = dict(self.ENV, PR_ALL="1", PR_EXCLUDE="21", OLDEST_FIRST="1")
+        got = gh.enumerate_candidate_prs("all", env, run=run)
+        self.assertEqual([s.number for s in got], [12, 30])
+
+    def test_exclude_skips_the_lookup_for_an_excluded_id(self):
+        run = runner(Result(0, json.dumps({"number": 13, "labels": []})))
+        env = dict(self.ENV, PR_IDS="12,13", PR_EXCLUDE="12")
+        got = gh.enumerate_candidate_prs("ids", env, run=run)
+        self.assertEqual([s.number for s in got], [13])
+        self.assertEqual(len(run.calls), 1)
+        self.assertIn("13", run.calls[0])
 
     def test_failed_list_yields_nothing(self):
         run = runner(Result(1, ""))
