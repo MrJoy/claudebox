@@ -326,6 +326,19 @@ def enumerate_candidate_prs(
     return order_snapshots(pr_modes(payload, plan_label), env)
 
 
+def _is_inline_wrapper(review: Mapping[str, Any]) -> bool:
+    """True for the bodiless review GitHub creates around an inline comment.
+
+    Every inline comment and every thread reply belongs to a review, and one
+    posted on its own gets a COMMENTED review with an empty body made for it.
+    That body cannot carry the marker, so counting it would read each inline
+    finding claudebox posts as a human event and re-review the PR forever. The
+    comment inside it is in the inline lookup, which does test the marker. A
+    bodiless approval or change request is a different state and still counts.
+    """
+    return review.get("state") == "COMMENTED" and not (review.get("body") or "").strip()
+
+
 def pr_signal(snapshot: PRSnapshot, env: Mapping[str, str],
               run: Callable[..., Any] = subprocess.run):
     """This PR's fingerprint, or None when GitHub could not be read.
@@ -363,10 +376,13 @@ def pr_signal(snapshot: PRSnapshot, env: Mapping[str, str],
     # first, one page: enough to find the newest unsigned comment in any
     # realistic case, and the failure it avoids is a rate limit, which degrades
     # to an empty candidate list and a reviewer that reviews nothing at all.
+    # The page is 100 because personas post their findings inline now, so
+    # claudebox's own comments fill this window: a round of five personas
+    # answering a human reply must not push that reply off the page.
     inline = _read_json(gh_run([
         "gh", "api",
         f"repos/{repo}/pulls/{snapshot.number}/comments"
-        "?sort=created&direction=desc&per_page=30",
+        "?sort=created&direction=desc&per_page=100",
     ]))
     if not isinstance(inline, list):
         return None
@@ -376,7 +392,7 @@ def pr_signal(snapshot: PRSnapshot, env: Mapping[str, str],
         if isinstance(c, dict):
             entries.append((c.get("createdAt"), c.get("body")))
     for r in view.get("reviews") or []:
-        if isinstance(r, dict):
+        if isinstance(r, dict) and not _is_inline_wrapper(r):
             entries.append((r.get("submittedAt"), r.get("body")))
     for c in inline:
         if isinstance(c, dict):
