@@ -676,6 +676,33 @@ class PRSignalTest(unittest.TestCase):
             "2026-08-31T11:00:00Z",
         )
 
+    def test_the_bodiless_review_around_an_inline_comment_is_not_an_event(self):
+        # GitHub wraps a standalone inline comment in a COMMENTED review with
+        # no body. Counted, every finding claudebox posts inline would look
+        # like a human event and the PR would be re-reviewed on every poll.
+        view = json.dumps({
+            "comments": [],
+            "reviews": [{"submittedAt": "2026-08-31T11:00:00Z", "body": "",
+                         "state": "COMMENTED"}],
+        })
+        inline = json.dumps([
+            {"created_at": "2026-08-31T11:00:00Z",
+             "body": "blocking: x\n\n-claudebox (sage)"},
+        ])
+        run = runner(Result(0, view), Result(0, inline))
+        self.assertEqual(gh.pr_signal(self.SNAP, self.ENV, run=run).newest_human, "")
+
+    def test_a_bodiless_approval_still_counts_as_a_human_event(self):
+        view = json.dumps({
+            "comments": [],
+            "reviews": [{"submittedAt": "2026-08-31T11:00:00Z", "body": "",
+                         "state": "APPROVED"}],
+        })
+        run = runner(Result(0, view), Result(0, "[]"))
+        self.assertEqual(
+            gh.pr_signal(self.SNAP, self.ENV, run=run).newest_human,
+            "2026-08-31T11:00:00Z")
+
     def test_inline_review_comments_are_read_over_the_rest_api(self):
         view = json.dumps({"comments": [], "reviews": []})
         inline = json.dumps([
@@ -686,7 +713,7 @@ class PRSignalTest(unittest.TestCase):
         self.assertEqual(got.newest_human, "2026-08-31T13:00:00Z")
         self.assertEqual(run.calls[1], [
             "gh", "api",
-            "repos/o/r/pulls/12/comments?sort=created&direction=desc&per_page=30",
+            "repos/o/r/pulls/12/comments?sort=created&direction=desc&per_page=100",
         ])
 
     def test_the_inline_lookup_is_capped_rather_than_paginated(self):
@@ -699,7 +726,7 @@ class PRSignalTest(unittest.TestCase):
                      Result(0, "[]"))
         gh.pr_signal(self.SNAP, self.ENV, run=run)
         self.assertNotIn("--paginate", run.calls[1])
-        self.assertIn("per_page=30", run.calls[1][-1])
+        self.assertIn("per_page=100", run.calls[1][-1])
         self.assertIn("direction=desc", run.calls[1][-1])
 
     def test_stage_two_never_asks_for_status_checks(self):

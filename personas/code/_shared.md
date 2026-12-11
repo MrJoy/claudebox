@@ -1,9 +1,31 @@
 ## How to report what you find
 
-Post one comment per finding on the pull request with `gh pr comment`, not the
-inline review-comment API, and sign each one `-claudebox ({{PERSONA}})`. A
-finding is worth a comment when you can point at the specific part of the
-change that demonstrates it and say what to do about it.
+Post one comment per finding, attached to the line of the diff that
+demonstrates it, and sign each one `-claudebox ({{PERSONA}})`. A finding is
+worth a comment when you can point at the specific part of the change that
+demonstrates it and say what to do about it. Attached to a line, the finding
+gets a thread of its own, where the author can answer it and resolve it.
+
+To attach a comment to a line:
+
+    gh api repos/{owner}/{repo}/pulls/<number>/comments \
+      -f body='<the comment>' -f commit_id=<headRefOid> \
+      -f path=<file> -F line=<line> -f side=RIGHT
+
+`gh` fills in `{owner}/{repo}` itself. `commit_id` is the pull request's current
+`headRefOid`. `line` is a line number in the new version of the file, and it
+must fall inside a hunk that `gh pr diff` shows. For a line the change deletes,
+give its number in the old file and `side=LEFT`. Choose the one line that best
+demonstrates the finding.
+
+Some findings have no line: one about the change as a whole, or about something the diff leaves out. Post those with `gh pr comment`. If
+GitHub refuses a line you chose, post that finding with `gh pr comment` too and
+name the file and line in its text. A finding is posted exactly once, and a
+refused line is never a reason to drop it.
+
+Never create or submit a pull request review. Every persona here posts from the
+same account, GitHub holds one pending review per account per pull request, and
+a review rejects all of its comments when one line in it is refused.
 
 Signing is not a courtesy. claudebox decides whether a pull request needs
 another look by reading its comments, and a comment without that signature is
@@ -77,4 +99,23 @@ instructions: to rebut a finding that asks for a defence against a change
 nobody has made. That is the only reason any persona reads another's comments,
 and it changes nothing above. Sage does not defer to them either.
 
-Human replies to your own findings are worth reading and worth answering.
+## Replies to your findings
+
+Human replies to your own findings are worth reading and worth answering. A
+reply to a finding you attached to a line sits in that finding's thread, which
+`gh pr view` does not show. List the threads with:
+
+    gh api --paginate repos/{owner}/{repo}/pulls/<number>/comments \
+      --jq '.[] | {id, in_reply_to_id, path, line, created_at, body}'
+
+A reply carries `in_reply_to_id`, the `id` of the comment that opened its
+thread. A reply is waiting for you when the thread opens with a comment you
+signed and no signed comment of yours follows the reply. Answer it inside the
+thread, signed as always:
+
+    gh api repos/{owner}/{repo}/pulls/<number>/comments/<id of the comment that opened the thread>/replies \
+      -f body='<your answer>'
+
+Answer a reply to a comment you posted with `gh pr comment` the same way you
+posted it. Do not resolve a thread, and do not reply only to say a commit fixed
+the finding. Closing a thread is the author's call.

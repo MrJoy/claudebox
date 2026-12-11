@@ -104,6 +104,7 @@ WORKTREE_STANZA = (
 _ROUND_DELTA = (
     "Read closely only the commits since your last review: find your own most "
     "recent comment on this pull request, the newest one signed with your label, "
+    "whether it sits in the conversation or on a line of the diff, "
     "and read the commits `gh pr view` lists with a date after it. If you have no "
     "earlier comment, read the whole change."
 )
@@ -140,6 +141,7 @@ _ROUND_LATER = (
 _PLAN_ROUND_DELTA = (
     "Read closely only the revisions since your last review: find your own most "
     "recent comment on this pull request, the newest one signed with your label, "
+    "whether it sits in the conversation or on a line of the plan, "
     "and read what changed in the commits `gh pr view` lists with a date after it. "
     "If you have no earlier comment, read the whole plan. Raise something in a part "
     "of the plan no revision touched only if a revision broke it."
