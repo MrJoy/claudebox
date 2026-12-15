@@ -114,10 +114,12 @@ OPTIONS
                     Also skips automatic kindex resolution, since there is no
                     repo to resolve a store against -- pass --kindex-profile
                     or --kindex-dir to give the reviewer one anyway.
-  --agent NAME      Which CLI reviews: claude (default) or codex. codex runs on
-                    the ChatGPT login `codex-login` stores in the
+  --agent NAME      Which CLI reviews: claude (default), codex, or dsh. codex
+                    runs on the ChatGPT login `codex-login` stores in the
                     claudebox-codex volume, and only one such container may run
-                    per host. Also read from AGENT= in the env file.
+                    per host. dsh is DeepSeek Harness on Ollama Cloud and needs
+                    OLLAMA_API_KEY in the env file. Also read from AGENT= in
+                    the env file.
   --env-file PATH   Env file passed to the container. Default: auto-select from
                     the cwd, preferring .env.claudebox over .env (so a repo can
                     carry its own claudebox creds without touching its .env).
@@ -240,7 +242,7 @@ while [ $# -gt 0 ]; do
     --no-repo)     MOUNT_REPO=0 ;;
     --env-file)    ENV_FILE="${2:?--env-file requires a PATH}"; ENV_FILE_EXPLICIT=1; shift ;;
     --mount-claude) MOUNT_CLAUDE=1 ;;
-    --agent)       AGENT_FLAG="${2:?--agent requires claude or codex}"; shift ;;
+    --agent)       AGENT_FLAG="${2:?--agent requires claude, codex, or dsh}"; shift ;;
     --status)      CODEX_STATUS=1 ;;
     --export-sessions) EXPORT_SESSIONS=1 ;;
     --name)        NAME="${2:?--name requires a value}"; NAME_EXPLICIT=1; shift ;;
@@ -277,7 +279,7 @@ done
 
 [ -n "$COMMAND" ] || { usage; exit 2; }
 
-case "$AGENT_FLAG" in ''|claude|codex) ;; *) die "--agent must be claude or codex (got '$AGENT_FLAG')." ;; esac
+case "$AGENT_FLAG" in ''|claude|codex|dsh) ;; *) die "--agent must be claude, codex, or dsh (got '$AGENT_FLAG')." ;; esac
 [ "$CODEX_STATUS" = 0 ] || [ "$COMMAND" = codex-login ] || die "--status only applies to codex-login."
 
 if [ "$COMMAND" != config ] && { [ -n "$CONFIG_ORG" ] || [ -n "$CONFIG_DEPLOY" ] || [ -n "$CONFIG_REPO_NAME" ]; }; then

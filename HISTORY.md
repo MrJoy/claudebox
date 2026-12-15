@@ -1,5 +1,10 @@
 # History
 
+## Unreleased
+
+* **`AGENT=dsh` reviews with DeepSeek Harness on Ollama Cloud.** Set `AGENT=dsh` in the env file, or pass `--agent dsh`, and DeepSeek's own coding agent runs every review, talking to Ollama Cloud with `OLLAMA_API_KEY`. The model defaults to `deepseek-v4.1-flash:1214`, the build that makes parallel tool calls; the undated tag still names the October build, so the default names the date. dsh is a developer preview, so the image pins it at 0.3.0-rc.2. Each pass gets a hardening patch baked into the image that turns off what dsh would otherwise load from the reviewed repo (its `AGENTS.md`, `CLAUDE.md` and skill folders, all measured loading by default) and dsh's telemetry and reporting to DeepSeek. The build fails if a dsh upgrade renames a plugin the patch turns off, since dsh only warns about a name it doesn't know. The persona goes in a per-pass patch as the system prompt's suffix, on resumed passes too. kindex and Linear work. dsh can't limit an MCP server's tools, so kin-mcp runs behind a new root-owned filter, `reviewer/mcp_filter.py`, that offers only kindex's read tools and refuses calls to anything else. dsh strips tokens from the environment of the shells it runs, which keeps the Ollama key out of a pass's shell and would also sign `gh` out, so the entrypoint stores `GITHUB_TOKEN` in `gh`'s config file instead. `DSH_HOME` is emptied at every startup. Measurements and residual exposure are in `docs/superpowers/specs/2026-12-14-dsh-agent-design.md`.
+* **The image is on Node 24**, which dsh requires. Claude Code and Codex run on it unchanged.
+
 ## 0.9.0 - 2026-12-02
 
 * **`PR_EXCLUDE` (launcher `--exclude`) leaves listed PRs out.** `--author MrJoy --exclude 1630,1754,1836,1837` reviews every open PR MrJoy opened except those four. It narrows whichever selector is set and never counts as one, so it combines with all six and with `--oldest-first`. The list takes the same comma or space form as `PR_IDS`, and a bad entry stops the container at startup with a message naming `PR_EXCLUDE`. Under `PR_IDS` an excluded number costs no `gh` request. The startup log names the excluded PRs once.

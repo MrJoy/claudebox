@@ -146,6 +146,22 @@ Or put `AGENT=codex` in your env file and leave the flag off. The model defaults
 - **kindex and Linear work.** A mounted kindex store and `LINEAR_API_KEY` behave as they do under Claude, read-only. The keys are kept in files the reviewer's shells cannot see in their environment. kindex is required: if its server fails to start, the pass fails and the log says so. Linear is optional, so an outage skips it with a warning, and its tools can be missing from a pass's first request.
 - **Usage limits.** When you hit your plan's limit, the loop keeps every session and backs off for `LIMIT_BACKOFF_SECONDS`. If you spend a reset, the next poll carries on where it stopped. Codex can also switch to a cheaper model by itself at a limit, and there's no setting to stop that. If the loop sees a switch, it logs a warning, finishes the PR it was on, and then backs off rather than reviewing more on a model you didn't choose.
 
+## Running on DeepSeek Harness (Ollama Cloud)
+
+`AGENT=dsh` runs every review through [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`), DeepSeek's own coding agent, with its model served by Ollama Cloud. The point is the harness: DeepSeek V4.1 Flash's December build makes parallel tool calls, and dsh is what runs them in parallel.
+
+```bash
+./claudebox.sh build
+./claudebox.sh run --repo /path/to/repo --agent dsh
+```
+
+Or put `AGENT=dsh` in your env file. It needs `OLLAMA_API_KEY`, the same key the default `ollama` provider uses. The model defaults to `deepseek-v4.1-flash:1214`, pinned to that dated build because the undated tag still names the October one. Set `REVIEW_MODEL` to any model Ollama Cloud serves. `PROVIDER` is ignored, with a warning.
+
+- **A developer preview.** dsh promises breaking changes between releases and says it has had no security audit. The image pins it (`DSH_VERSION`), and the container, the unprivileged user and the scoped token stay the safety boundaries, as they are for the other agents.
+- **The reviewed repo stays out of its instructions.** Out of the box dsh loads a repo's `AGENTS.md`, `CLAUDE.md` and skill folders. claudebox turns all of those off, and turns off dsh's telemetry and its reporting to DeepSeek, through a patch baked into the image. The build fails if a dsh upgrade renames any plugin the patch turns off.
+- **kindex and Linear work.** dsh has no way to limit an MCP server's tools, so kin-mcp runs behind a small filter that offers only kindex's read tools and refuses the rest. If a server fails to start, the pass carries on without it and the log says so.
+- **`gh` is signed in through its config file.** dsh strips tokens from the environment of every shell it runs, `GITHUB_TOKEN` included, so the entrypoint stores the token in `gh`'s own config. `gh` checks a token as it saves it, so a classic token needs the `read:org` scope. Fine-grained tokens have no scopes to check.
+
 ## How it works
 
 The reviewer runs **one Claude session per PR per mode per persona**. Each cycle the reviewer enumerates the candidate PRs (see [PR selection](#pr-selection)), works out each one's review mode, then reviews it with each persona enabled for that mode in its own session: a pair's first review starts a new session with that mode's review prompt; later cycles `--resume` that pair's session with the mode's followup prompt, so a persona remembers what it already flagged and avoids duplicate comments. The PR number is substituted into the prompt's `{{PR}}` token.

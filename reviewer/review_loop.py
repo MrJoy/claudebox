@@ -26,6 +26,7 @@ from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tupl
 
 import codex_mcp
 import codex_pass
+import dsh_pass
 import gh
 import graph_snapshot
 import kindex_tools
@@ -55,8 +56,10 @@ MAX_CONSECUTIVE_FAILURES = 3
 
 
 # Which CLI runs a review pass. Claude Code by default; Codex runs on a ChatGPT
-# subscription login (docs/superpowers/specs/2026-10-16-codex-agent-design.md).
-AGENTS = ("claude", "codex")
+# subscription login (docs/superpowers/specs/2026-10-16-codex-agent-design.md);
+# DeepSeek Harness runs on Ollama Cloud
+# (docs/superpowers/specs/2026-12-14-dsh-agent-design.md).
+AGENTS = ("claude", "codex", "dsh")
 
 
 def parse_agent(env: Mapping[str, str]) -> str:
@@ -576,6 +579,16 @@ class Supervisor:
 
     def _run_one(self, pair: Pair, prompt: str, session_id: Optional[str]):
         try:
+            if self.agent == "dsh":
+                return dsh_pass.run_pass(
+                    pair=pair,
+                    prompt=prompt,
+                    session_id=session_id,
+                    persona_prompt=self.system_prompt_for(pair),
+                    model=self.model,
+                    mcp_args=self.mcp_args,
+                    cwd=self.cwd,
+                )
             if self.agent == "codex":
                 return codex_pass.run_pass(
                     pair=pair,
@@ -797,6 +810,15 @@ def preflight(env: Mapping[str, str]) -> Tuple[str, Dict[str, List[personas_mod.
         mode: personas_mod.resolve(mode, persona_dir, env)
         for mode in personas_mod.REVIEW_MODES
     }
+    if parse_agent(env) == "dsh":
+        # dsh renders the persona as a template, so text it would refuse costs
+        # a startup error here rather than a failed pass per pair per cycle.
+        for mode, ps in resolved.items():
+            for p in ps:
+                problem = dsh_pass.template_problem(p.prompt)
+                if problem:
+                    raise ConfigError(
+                        f"{mode} persona {p.id} cannot run under AGENT=dsh: {problem}.")
     # Validated here as well as in main, because --check returns before main's
     # config block and a typo should cost a startup error rather than a clone
     # and a translator. Reads only the environment, which is what --check is
@@ -830,6 +852,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             # caller with no provider in its environment (the hosted control
             # plane, a unit test) can still check the selector and personas.
             providers.validate(env)
+        elif check_provider and parse_agent(env) == "dsh":
+            dsh_pass.check_env(env)
         if check_only:
             return 0
         agent = parse_agent(env)
@@ -915,7 +939,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     "than the image's, rebuild with `claudebox.sh build`, which pins "
                     "the image to the host's version; or run with --no-kindex."
                 )
-            if agent != "codex":
+            # Claude only: Codex has enabled_tools, and dsh runs kin-mcp
+            # behind mcp_filter.py, which allows READ_TOOLS itself.
+            if agent == "claude":
                 kindex_deny = kindex_tools.deny_args(
                     env.get("KINDEX_TOOLS_FILE") or "/opt/kindex/tools.txt")
             log("kindex: read-only snapshot of the host store ready; "
@@ -932,7 +958,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except ConfigError as exc:
         die(str(exc))
 
-    if agent != "codex":
+    if agent == "dsh":
+        # The entrypoint writes this file only when Linear or kindex is on.
+        dsh_mcp = env.get("DSH_MCP_PATCH", "")
+        if dsh_mcp and os.path.isfile(dsh_mcp):
+            mcp_args = ["--patch", dsh_mcp]
+    elif agent == "claude":
         mcp_args = ["--strict-mcp-config"]
         mcp_config = env.get("MCP_CONFIG_FILE", "")
         if mcp_config and os.path.isfile(mcp_config):
