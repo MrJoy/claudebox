@@ -565,6 +565,81 @@ def enumerate_log(selector, env, run):
     return got, buf.getvalue()
 
 
+class SkipDraftsTest(unittest.TestCase):
+    ENV = {"GITHUB_REPOSITORY": "owner/repo", "PLAN_LABEL": "plan"}
+    FIELDS = "number,labels,headRefOid,updatedAt"
+
+    def list_of(self, *drafts):
+        return json.dumps([{"number": n, "labels": [], "isDraft": d} for n, d in drafts])
+
+    def test_skip_drafts_drops_a_draft_from_a_list(self):
+        run = runner(Result(0, self.list_of((30, True), (12, False), (21, False))))
+        got, out = enumerate_log("all", dict(self.ENV, PR_ALL="1", SKIP_DRAFTS="1"), run)
+        self.assertEqual([s.number for s in got], [12, 21])
+        self.assertIn(self.FIELDS + ",isDraft", run.calls[0])
+        self.assertIn("Skipping draft PRs: #30", out)
+
+    def test_drafts_are_kept_and_not_asked_about_without_it(self):
+        run = runner(Result(0, self.list_of((30, True), (12, False))))
+        got, out = enumerate_log("all", dict(self.ENV, PR_ALL="1"), run)
+        self.assertEqual([s.number for s in got], [30, 12])
+        self.assertIn(self.FIELDS, run.calls[0])
+        self.assertNotIn("draft", out.lower())
+
+    def test_skip_drafts_applies_to_the_author_filter(self):
+        payload = json.dumps([
+            {"number": 5, "labels": [], "isDraft": True, "author": {"login": "MrJoy"}},
+            {"number": 6, "labels": [], "isDraft": False, "author": {"login": "MrJoy"}},
+        ])
+        run = runner(Result(0, payload))
+        got, _ = enumerate_log(
+            "author", dict(self.ENV, PR_AUTHOR="MrJoy", SKIP_DRAFTS="1"), run)
+        self.assertEqual([s.number for s in got], [6])
+        self.assertIn(self.FIELDS + ",isDraft,author", run.calls[0])
+
+    def test_skip_drafts_applies_to_ids(self):
+        run = runner(
+            Result(0, json.dumps({"number": 12, "labels": [], "isDraft": True})),
+            Result(0, json.dumps({"number": 13, "labels": [], "isDraft": False})),
+        )
+        got, out = enumerate_log("ids", dict(self.ENV, PR_IDS="12,13", SKIP_DRAFTS="1"), run)
+        self.assertEqual([s.number for s in got], [13])
+        self.assertIn(self.FIELDS + ",isDraft", run.calls[0])
+        self.assertIn("Skipping draft PRs: #12", out)
+
+    def test_skip_drafts_applies_to_search_and_new(self):
+        for selector, env in (("search", {"PR_SEARCH": "is:open"}), ("new", {"PR_NEW": "1"})):
+            run = runner(Result(0, self.list_of((7, True), (8, False))))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                got = gh.enumerate_candidate_prs(
+                    selector, dict(self.ENV, SKIP_DRAFTS="1", **env), run=run,
+                    since="2026-12-14T00:00:00Z")
+            self.assertEqual([s.number for s in got], [8], selector)
+            self.assertIn(self.FIELDS + ",isDraft", run.calls[0], selector)
+
+    def test_a_missing_is_draft_is_reviewed(self):
+        # A gh that answers without the field must not hide a PR: skipping a
+        # PR wrongly loses its review, reviewing a draft costs some comments.
+        run = runner(Result(0, json.dumps([{"number": 12, "labels": []},
+                                           {"number": 13, "labels": [], "isDraft": None}])))
+        got, _ = enumerate_log("all", dict(self.ENV, PR_ALL="1", SKIP_DRAFTS="1"), run)
+        self.assertEqual([s.number for s in got], [12, 13])
+
+    def test_an_excluded_draft_is_not_named_as_skipped(self):
+        run = runner(Result(0, self.list_of((30, True), (31, True), (12, False))))
+        env = dict(self.ENV, PR_ALL="1", SKIP_DRAFTS="1", PR_EXCLUDE="31")
+        got, out = enumerate_log("all", env, run)
+        self.assertEqual([s.number for s in got], [12])
+        self.assertIn("Skipping draft PRs: #30.", out)
+
+    def test_skip_drafts_combines_with_oldest_first(self):
+        run = runner(Result(0, self.list_of((30, False), (12, True), (21, False))))
+        env = dict(self.ENV, PR_ALL="1", SKIP_DRAFTS="1", OLDEST_FIRST="1")
+        got, _ = enumerate_log("all", env, run)
+        self.assertEqual([s.number for s in got], [21, 30])
+
+
 class WarningTest(unittest.TestCase):
     """The log lines are the entire observable effect of two decisions, so
     nothing else can pin them."""

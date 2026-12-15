@@ -474,7 +474,7 @@ Optional:
 
 ### PR selection
 
-Set **exactly one** of these (or pass the matching launcher flag), except that `PR_NEW` may also be paired with `PR_ASSIGNEE` or `PR_AUTHOR`. Zero, or any other combination, is a startup error. `PR_EXCLUDE` and `OLDEST_FIRST`, below the table, are not selectors and go with any of them.
+Set **exactly one** of these (or pass the matching launcher flag), except that `PR_NEW` may also be paired with `PR_ASSIGNEE` or `PR_AUTHOR`. Zero, or any other combination, is a startup error. `PR_EXCLUDE`, `OLDEST_FIRST` and `SKIP_DRAFTS`, below the table, are not selectors and go with any of them.
 
 | Env var | Launcher flag | Reviews |
 |---|---|---|
@@ -490,6 +490,8 @@ Set **exactly one** of these (or pass the matching launcher flag), except that `
 `PR_EXCLUDE=1630,1754` (`--exclude 1630,1754`) takes those PR numbers out of whatever the selector finds, so `--author alice --exclude 1630,1754` reviews every open PR alice opened except those two. It is not a selector itself: it goes with any selector, the `PR_NEW` pairs included, and it never counts toward the exactly-one rule. An excluded PR is never looked up, under `PR_IDS` included. A non-numeric entry is a startup error.
 
 `OLDEST_FIRST=1` (`--oldest-first`) walks the candidates oldest-created first. Without it the list selectors go newest first, which is the order `gh pr list` returns, and `PR_IDS` keeps the order you wrote. The sort is by PR number, since GitHub numbers a repo's PRs in the order they were opened; it never uses `updatedAt`. It combines with any selector. The list selectors fetch at most 100 open PRs, the newest 100, so in a repo with more than that the oldest few are never candidates in either order.
+
+`SKIP_DRAFTS=1` (`--no-drafts`) leaves PRs in draft status out of every cycle, whichever selector found them. Once it is marked ready for review it is a candidate again, and the change gate treats it like any other PR: one never reviewed gets its first review, and one reviewed before it went back to draft is reviewed again only if it has a new commit or comment. The log names the drafts it skipped each cycle. Converting a PR to draft also drops what a usage limit left owed on it, as closing it would.
 
 > **`PR_SEARCH` and `PR_NEW` need a token that can search.** Both are backed by GitHub's issue/PR search, which returns nothing for a fine-grained PAT — so on a privilege-minimized token they silently find no PRs. `PR_ALL`, `PR_ASSIGNEE`, `PR_AUTHOR`, and `PR_IDS` avoid search (`PR_ASSIGNEE` and `PR_AUTHOR` list open PRs and match the login themselves), so they work with a PR-read-only token. Use a classic PAT with `repo` scope if you need the search-backed selectors.
 

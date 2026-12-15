@@ -1066,6 +1066,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     excluded = gh.excluded_prs(env)
     if excluded:
         log("Excluding PRs: " + " ".join(str(n) for n in sorted(excluded)))
+    if gh.skips_drafts(env):
+        log("Skipping draft PRs until they are marked ready for review.")
 
     cycles = 0
     while True:
