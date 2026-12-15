@@ -1286,6 +1286,9 @@ class ParseAgentTest(unittest.TestCase):
     def test_codex(self):
         self.assertEqual(review_loop.parse_agent({"AGENT": "codex"}), "codex")
 
+    def test_dsh(self):
+        self.assertEqual(review_loop.parse_agent({"AGENT": "dsh"}), "dsh")
+
     def test_unknown_is_refused(self):
         with self.assertRaises(ConfigError) as ctx:
             review_loop.parse_agent({"AGENT": "gpt"})
@@ -1321,6 +1324,37 @@ class AgentCheckTest(unittest.TestCase):
         rc, out, err = self._run(["--check", "--provider"], env)
         self.assertEqual(rc, 1)
         self.assertIn("OLLAMA_API_KEY", err)
+
+    def test_check_provider_needs_the_ollama_key_under_dsh(self):
+        rc, out, err = self._run(["--check", "--provider"], preflight_env(AGENT="dsh"))
+        self.assertEqual(rc, 1)
+        self.assertIn("AGENT=dsh needs OLLAMA_API_KEY", err)
+
+    def test_check_provider_ignores_provider_under_dsh(self):
+        # PROVIDER means nothing to dsh, so a value only Claude could use is no
+        # reason to refuse.
+        env = preflight_env(AGENT="dsh", OLLAMA_API_KEY="k", PROVIDER="custom")
+        rc, out, err = self._run(["--check", "--provider"], env)
+        self.assertEqual(rc, 0, err)
+
+    def test_check_refuses_a_persona_dsh_would_render_differently(self):
+        tree = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tree, ignore_errors=True)
+        shutil.copytree(SHIPPED_PERSONAS, tree, dirs_exist_ok=True)
+        with open(os.path.join(tree, "code", "sage.md"), "a") as fh:
+            fh.write("\nUse {{model}} wisely.\n")
+        env = preflight_env(AGENT="dsh", OLLAMA_API_KEY="k", PERSONA_DIR=tree)
+        rc, out, err = self._run(["--check"], env)
+        self.assertEqual(rc, 1)
+        self.assertIn("code persona sage cannot run under AGENT=dsh", err)
+        # The same tree is fine for an agent that passes text verbatim.
+        env["AGENT"] = "claude"
+        rc, out, err = self._run(["--check"], env)
+        self.assertEqual(rc, 0, err)
+
+    def test_the_shipped_personas_run_under_dsh(self):
+        rc, out, err = self._run(["--check"], preflight_env(AGENT="dsh", OLLAMA_API_KEY="k"))
+        self.assertEqual(rc, 0, err)
 
 
 class CodexDispatchTest(unittest.TestCase):
@@ -1374,6 +1408,57 @@ class CodexDispatchTest(unittest.TestCase):
         with contextlib.redirect_stdout(buf):
             s.run_cycle(grouped(Pair(12, "code", "red_team")))
         self.assertIn("could not run codex", buf.getvalue())
+
+
+class DshDispatchTest(unittest.TestCase):
+    _patch = CodexDispatchTest._patch
+
+    def _supervisor(self):
+        return review_loop.Supervisor(
+            personas={"code": ["red_team"], "plan": []},
+            persona_prompts={("code", "red_team"): "rt"},
+            review_prompts={"code": "review #{{PR}}"},
+            followup_prompts={"code": "recheck #{{PR}}"},
+            model="deepseek-v4.1-flash:1214",
+            mcp_args=["--patch", "/h/dsh-mcp.patch.yml"],
+            cwd=".",
+            max_passes_per_session=0,
+            agent="dsh",
+        )
+
+    def test_dsh_agent_dispatches_to_dsh_pass(self):
+        s = self._supervisor()
+        dsh_calls, other_calls = [], []
+
+        def dsh(**kwargs):
+            dsh_calls.append(kwargs)
+            return ok("session-1")
+
+        self._patch(review_loop.dsh_pass, dsh)
+        self._patch(review_loop.codex_pass, lambda **kw: other_calls.append(kw) or ok())
+        self._patch(review_loop.passes, lambda **kw: other_calls.append(kw) or ok())
+        pair = Pair(12, "code", "red_team")
+        expected_system = s.system_prompt_for(pair)
+        with contextlib.redirect_stdout(io.StringIO()):
+            s.run_cycle(grouped(pair))
+        self.assertEqual(other_calls, [])
+        self.assertEqual(len(dsh_calls), 1)
+        self.assertEqual(dsh_calls[0]["persona_prompt"], expected_system)
+        self.assertEqual(dsh_calls[0]["model"], "deepseek-v4.1-flash:1214")
+        self.assertEqual(dsh_calls[0]["mcp_args"], ["--patch", "/h/dsh-mcp.patch.yml"])
+        self.assertEqual(s.sessions[pair], "session-1")
+
+    def test_spawn_failure_names_the_agent(self):
+        s = self._supervisor()
+
+        def boom(**kwargs):
+            raise OSError(2, "No such file or directory")
+
+        self._patch(review_loop.dsh_pass, boom)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            s.run_cycle(grouped(Pair(12, "code", "red_team")))
+        self.assertIn("could not run dsh", buf.getvalue())
 
 
 class ModelSwitchTest(unittest.TestCase):
@@ -1879,6 +1964,24 @@ class KindexWiringTest(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("CODEX_MCP_DIR", err)
         self.assertIsNone(captured["mcp_args"])
+
+    def test_main_dsh_passes_the_mcp_patch_and_no_deny_list(self):
+        # kindex's allowlist is mcp_filter.py's job under dsh, so neither
+        # Claude's flags nor its deny list may reach a dsh argv.
+        env = self._env(AGENT="dsh")
+        patch = os.path.join(os.path.dirname(self.mcp), "dsh-mcp.patch.yml")
+        with open(patch, "w") as fh:
+            fh.write("[]")
+        env["DSH_MCP_PATCH"] = patch
+        _, _, _, captured = self._main(env)
+        self.assertEqual(captured["mcp_args"], ["--patch", patch])
+        self.assertTrue(os.path.isfile(os.path.join(self.data_dir, "kindex.db")))
+
+    def test_main_dsh_without_the_patch_file_has_no_mcp_args(self):
+        env = self._env(AGENT="dsh", DSH_MCP_PATCH="/nonexistent/dsh-mcp.patch.yml")
+        env.pop("KINDEX_ENABLED")
+        _, _, _, captured = self._main(env)
+        self.assertEqual(captured["mcp_args"], [])
 
     def test_disabled_means_no_snapshot_and_no_flag(self):
         env = self._env()

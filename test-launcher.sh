@@ -573,13 +573,28 @@ fi
 L="codex: an unknown --agent is refused"
 if selected "$L"; then
   launch "$L" 0 -- -- "${RUN[@]}" --agent gpt
-  expect "$L" 1 -- "--agent must be claude or codex"
+  expect "$L" 1 -- "--agent must be claude, codex, or dsh"
 fi
 
 L="codex: --help documents --agent and codex-login"
 if selected "$L"; then
   launch "$L" 0 -- -- --help
   expect "$L" 0 -- "--agent" "codex-login"
+fi
+
+# --- AGENT=dsh -----------------------------------------------------------------
+# Mutation: route dsh through the codex arm (volume, PID default) or drop it
+# from the accepted values.
+L="dsh: --agent dsh passes AGENT and nothing codex-shaped"
+if selected "$L"; then
+  launch "$L" 0 -- -- "${RUN[@]}" --agent dsh
+  expect "$L" 0 -- "-e AGENT=dsh" "!claudebox-codex" "--pids-limit 512"
+fi
+
+L="dsh: --help documents it"
+if selected "$L"; then
+  launch "$L" 0 -- -- --help
+  expect "$L" 0 -- "claude (default), codex, or dsh"
 fi
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"

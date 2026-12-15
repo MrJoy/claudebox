@@ -194,6 +194,48 @@ write_codex_mcp_keys() {
     exit 0 ) || return 2  # a failed write
 }
 
+# AGENT=dsh counterpart of write_mcp_config: the same two servers, written as a
+# dsh patch that inserts MCP client entries. JSON is YAML, so jq writes it, and
+# the keys come in through env.* rather than --arg, as for mcp.json, so they
+# never reach an argv. kin-mcp runs behind mcp_filter.py, which lets through
+# kindex_tools.READ_TOOLS and nothing else, because dsh has no tool allowlist of
+# its own. failOnStartupError does not fail the run (measured); it is what makes
+# dsh name a server that did not start, which dsh_pass.py turns into a WARN.
+# Returns 1 when there is nothing to write.
+write_dsh_mcp_patch() {
+  [ -n "$linear_api_key" ] || [ "${KINDEX_ENABLED:-}" = 1 ] || return 1
+  ( umask 077
+    LINEAR_API_KEY="$linear_api_key" KINDEX_ENABLED="${KINDEX_ENABLED:-}" \
+    VOYAGE_API_KEY="$voyage_api_key" KINDEX_MCP_BIN="$KINDEX_MCP_BIN" \
+    PYTHON="$(command -v python3)" MCP_FILTER="$(dirname "$SUPERVISOR_MAIN")/mcp_filter.py" \
+    jq -n '[{insert: (
+      (if env.LINEAR_API_KEY != "" then [{
+        id: "mcp-linear",
+        name: "@deepseek-ai/dsh-mcp-client",
+        config: {
+          transport: "streamable-http",
+          serverName: "linear",
+          url: "https://mcp.linear.app/mcp",
+          headers: { Authorization: ("Bearer " + env.LINEAR_API_KEY) }
+        }
+      }] else [] end)
+      + (if env.KINDEX_ENABLED == "1" then [{
+        id: "mcp-kindex",
+        name: "@deepseek-ai/dsh-mcp-client",
+        config: {
+          transport: "stdio",
+          serverName: "kindex",
+          command: env.PYTHON,
+          args: [env.MCP_FILTER, env.KINDEX_MCP_BIN],
+          env: ({ KIN_PROFILE: "claudebox" }
+            + (if env.VOYAGE_API_KEY != ""
+               then { VOYAGE_API_KEY: env.VOYAGE_API_KEY } else {} end)),
+          failOnStartupError: true
+        }
+      }] else [] end)
+    )}]' >"$1" )
+}
+
 # Unprivileged user. Claude Code also refuses --dangerously-skip-permissions as
 # root, but check explicitly for a clear message (e.g. if run with --user root).
 [ "$(id -u)" != "0" ] || require "running as root; run as an unprivileged user (don't override the image's 'reviewer' user with --user root)."
@@ -274,8 +316,9 @@ case "$MAX_PASSES_PER_SESSION" in ''|*[!0-9]*) die "MAX_PASSES_PER_SESSION must 
 # reviewer/providers.py so the hosted gateway's profile loader can share them.
 # They used to be the dies in "Backend selection" below; that block now only
 # wires an environment this has already accepted.
-# Which CLI runs a review pass: claude (default) or codex. --check validates it
-# and skips the provider checks under codex, which uses no PROVIDER at all.
+# Which CLI runs a review pass: claude (default), codex, or dsh. --check
+# validates it, skips the provider checks under codex, which uses no PROVIDER at
+# all, and checks for the Ollama key under dsh, which uses Ollama Cloud alone.
 AGENT="${AGENT:-claude}"
 export AGENT
 python3 "$SUPERVISOR_MAIN" --check --provider
@@ -312,6 +355,46 @@ if [ "$AGENT" = codex ]; then
   REVIEW_MODEL="${REVIEW_MODEL:-gpt-6.1-sol}"
   PROVIDER_LABEL="codex (ChatGPT login)"
   # Held unexported, like voyage_api_key: Codex gets it through a key file.
+  linear_api_key="${LINEAR_API_KEY:-}"
+  unset LINEAR_API_KEY
+fi
+
+# --- DeepSeek Harness (AGENT=dsh) ---------------------------------------------
+# dsh reaches Ollama Cloud itself, over its OpenAI-compatible API, so none of
+# the provider wiring below applies: reviewer/dsh_pass.py writes the provider
+# into each pass's patch, and dsh reads the key from OLLAMA_API_KEY. dsh scrubs
+# credentials from the environment of every shell it runs, so a pass's shell
+# never sees that key (measured).
+if [ "$AGENT" = dsh ]; then
+  # DSH_HOME holds sessions and the profile's own patch layers, which dsh
+  # composes under ours and the reviewer can write. --restart unless-stopped
+  # brings the same filesystem back, so start empty: the session map is in
+  # memory, so sessions need not survive, and nothing a pass left in a patch
+  # layer may steer the next container life.
+  export DSH_HOME="$HOME/.dsh"
+  rm -rf "$DSH_HOME"
+  mkdir -p "$DSH_HOME"
+  # Alongside the telemetry entries the static patch disables. Exported so a
+  # reviewed repo's .env, which dsh reads but which only fills names left
+  # unset, cannot turn telemetry back on.
+  export DSH_TELEMETRY_DISABLED=1 DSH_TELEMETRY_MODE=DISABLED
+  # The preset every pass asks for on its command line, as the default too, so
+  # dsh's sandbox never starts in a mode the container cannot give it (bwrap
+  # needs user namespaces, which --cap-drop ALL takes away).
+  export DSH_PERMISSION_MODE=danger-full-access
+  # The same scrub takes GH_TOKEN and GITHUB_TOKEN, which would leave the
+  # personas' gh signed out. gh gets the token in its own config file instead.
+  # GH_TOKEN stays exported for the supervisor's own gh calls, and outranks the
+  # file wherever it is set. printf is a builtin, so the token reaches no argv.
+  printf '%s' "$GITHUB_TOKEN" \
+    | env -u GH_TOKEN -u GITHUB_TOKEN gh auth login --hostname github.com --with-token --insecure-storage \
+    || die "AGENT=dsh: could not store GITHUB_TOKEN in gh's config (gh checks the token as it saves it; a classic token needs the read:org scope)."
+  [ -z "${PROVIDER:-}" ] || log "WARN: PROVIDER=$PROVIDER is ignored under AGENT=dsh, which always uses Ollama Cloud."
+  # Pinned to a dated build: the undated tag still names October's, which
+  # predates parallel tool calls.
+  REVIEW_MODEL="${REVIEW_MODEL:-deepseek-v4.1-flash:1214}"
+  PROVIDER_LABEL="dsh (Ollama Cloud)"
+  # Held unexported, like voyage_api_key: dsh gets it through its MCP patch.
   linear_api_key="${LINEAR_API_KEY:-}"
   unset LINEAR_API_KEY
 fi
@@ -830,6 +913,8 @@ fi
 MCP_CONFIG_FILE="$HOME/mcp.json"
 rm -f "$MCP_CONFIG_FILE"
 CODEX_MCP_KEYS="$HOME/codex-mcp"
+DSH_MCP_FILE="$HOME/dsh-mcp.patch.yml"
+rm -f "$DSH_MCP_FILE"
 if [ "$AGENT" = codex ]; then
   mcp_rc=0
   write_codex_mcp_keys "$CODEX_MCP_KEYS" || mcp_rc=$?
@@ -851,6 +936,27 @@ if [ "$AGENT" = codex ]; then
     log "WARN: could not write $CODEX_MCP_KEYS; kindex and Linear are off for this run."
   fi
   unset linear_api_key mcp_rc
+elif [ "$AGENT" = dsh ]; then
+  if write_dsh_mcp_patch "$DSH_MCP_FILE"; then
+    export DSH_MCP_PATCH="$DSH_MCP_FILE"
+    if [ -n "$linear_api_key" ]; then
+      export LINEAR_ENABLED=1
+      log "Linear MCP enabled (expects a READ-ONLY Linear API key)."
+    fi
+    [ "${KINDEX_ENABLED:-}" != 1 ] || log "kindex MCP enabled (a read-only snapshot of $KINDEX_SRC; read tools only)."
+    if [ "${KINDEX_ENABLED:-}" = 1 ] && [ -n "$voyage_api_key" ]; then
+      log "kindex vector search enabled (VOYAGE_API_KEY set): reviewer search queries are sent to Voyage AI to be embedded."
+    fi
+  else
+    # Nothing to write, or a write that failed partway. Either way no file,
+    # and the prompts must not promise servers that are not there.
+    if [ -n "$linear_api_key" ] || [ "${KINDEX_ENABLED:-}" = 1 ]; then
+      log "WARN: could not write $DSH_MCP_FILE; kindex and Linear are off for this run."
+    fi
+    rm -f "$DSH_MCP_FILE"
+    unset KINDEX_ENABLED
+  fi
+  unset linear_api_key
 elif write_mcp_config "$MCP_CONFIG_FILE"; then
   [ -z "${LINEAR_API_KEY:-}" ] || log "Linear MCP enabled (expects a READ-ONLY Linear API key)."
   [ "${KINDEX_ENABLED:-}" != 1 ] || log "kindex MCP enabled (a read-only snapshot of $KINDEX_SRC; read tools only)."
