@@ -236,9 +236,14 @@ nothing to go on. `Supervisor._before_round` reads claudebox's own comment ids
 with `gh.own_comments` before the group runs, and only for a full round:
 every pair that isn't at `PLAN_MAX_ROUNDS` is running, so a group narrowed to
 what a cut owed never posts. `_report_clean` reads them again after the
-barrier and posts only when every pass succeeded and no new id appeared. A
-thread reply is a new id, so it counts as posting. The answer comes from
-GitHub, never from a pass's output: what was posted is what counts. A failed
+barrier and posts only when every pass succeeded and no new id appeared. Every
+comment counts, signed or not: a persona that forgot its signature has still
+posted a finding, and a human who spoke mid-round has said something the
+comment would sit beside. A thread reply is a new id too. It is not posted
+again when one already names the head, which is what keeps `REVIEW_ON_CHANGE=0`,
+a `MAX_PASSES_PER_SESSION` rotation and an unanswered "thanks" from repeating
+it. The answer comes from GitHub, never from a pass's output: what was posted
+is what counts. A failed
 lookup or post is a WARN and posts nothing. The marker in the signature keeps
 the change gate from reading the comment as a human event.
 
@@ -320,10 +325,13 @@ fingerprint alone, that it already had.
 **The restart hold reads GitHub instead.** A restart used to re-review every
 open PR once per persona. Now `Decider.note_signal` asks
 `signals.held_at_launch` about each PR the first time this process looks it
-up, and holds the PR when claudebox has commented, no unsigned comment is as
-new as claudebox's newest, and the commit recorded on claudebox's newest
-comment that records one is the current head. `Signal` carries those facts in
-`newest_own`, `own_head` and `own_ids`, filled by `gh.pr_signal` from the
+up, and holds the PR when the commit recorded on claudebox's newest comment
+that records one is the current head and no unsigned comment is as new as
+claudebox's FIRST comment on that commit. The first, not the newest: a human
+who replied while a round was still posting has had no answer, however many
+personas posted after the reply. `Signal` carries those facts in
+`newest_own`, `own_head`, `own_head_since` and `own_ids`, filled by
+`gh.pr_signal` from the
 lookup it already made: an inline comment's `original_commit_id`, a review's
 commit, the head a supervisor "No findings" names. A top-level finding records
 no commit, so the commit comes from an older comment, and a head that differs
@@ -335,8 +343,11 @@ was taken at; `gate_holds` holds the PR while the fingerprint is equal, and
 `note_signal` drops the entry the first time it differs, after which the
 PR's pairs run with no session, as on first sight. The hold is per PR, so a
 persona a limit cut before the restart waits for the PR to move like the
-rest. It needs the gate: with `REVIEW_ON_CHANGE=0` there is no fingerprint
-and nothing holds.
+rest. Two other changes made while the container was down do not lift it,
+because nothing on GitHub records them against claudebox's comments: a
+`PLAN_LABEL` added to a held PR, and a persona the operator added. Both wait
+for the next push or reply. It needs the gate: with `REVIEW_ON_CHANGE=0`
+there is no fingerprint and nothing holds.
 
 **`owed` runs ahead of the gate.** `pairs_to_run` checks what a group owes
 before it asks `signals_by_pr` anything, so a pair a limit or a failure cut
@@ -592,7 +603,7 @@ All config is via environment variables (`.env.example` documents them). `AGENT`
 - `signals.Tracker` and `Supervisor.reviewed` must stay in memory. Persisting a
   fingerprint without persisting the session map would leave a fresh session
   that has never read the PR believing it had already reviewed it.
-- `Signal.newest_own`, `own_head` and `own_ids` are `compare=False`, and must
+- `Signal.newest_own`, `own_head`, `own_head_since` and `own_ids` are `compare=False`, and must
   stay so. The gate compares `Signal`s, and every pass posts claudebox's own
   comments: a fingerprint that moved on them would re-review a PR after every
   pass. `signals.Tracker` rebuilds a cached `Signal` field by field, so a new

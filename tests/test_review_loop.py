@@ -1620,7 +1620,7 @@ class CycleGateTest(unittest.TestCase):
     def _held(self, snap):
         return signals.Signal(head_oid=snap.head_oid, mode=snap.mode,
                               newest_human="", newest_own="t2",
-                              own_head=snap.head_oid)
+                              own_head=snap.head_oid, own_head_since="t2")
 
     def test_main_holds_a_pr_claudebox_already_covered(self):
         snap = gh.PRSnapshot(12, "code", "abcdef1234", self._snap().updated_at)
@@ -2795,7 +2795,8 @@ class ChangeGateTest(unittest.TestCase):
 
 class LaunchHoldTest(unittest.TestCase):
     HEAD = "abcdef1234"
-    HELD = signals.Signal(HEAD, "code", "", newest_own="t2", own_head="abcdef1")
+    HELD = signals.Signal(HEAD, "code", "", newest_own="t2", own_head="abcdef1",
+                          own_head_since="t2")
     RT = Pair(12, "code", "red_team")
     SG = Pair(12, "code", "sage")
     GROUP = review_loop.Group(12, "code", (RT, SG))
@@ -2816,7 +2817,8 @@ class LaunchHoldTest(unittest.TestCase):
     def test_moved_head_lifts_the_hold(self):
         s = supervisor([])
         s.note_signal(12, self.HELD)
-        moved = signals.Signal("bbbbbbb", "code", "", newest_own="t2", own_head="abcdef1")
+        moved = signals.Signal("bbbbbbb", "code", "", newest_own="t2", own_head="abcdef1",
+                               own_head_since="t2")
         self.assertIn("reviewing it", s.note_signal(12, moved))
         self.assertEqual(s.held, {})
         self.assertEqual(s.pairs_to_run(self.GROUP, moved), [self.RT, self.SG])
@@ -2824,7 +2826,8 @@ class LaunchHoldTest(unittest.TestCase):
     def test_new_human_comment_lifts_the_hold(self):
         s = supervisor([])
         s.note_signal(12, self.HELD)
-        replied = signals.Signal(self.HEAD, "code", "t3", newest_own="t2", own_head="abcdef1")
+        replied = signals.Signal(self.HEAD, "code", "t3", newest_own="t2", own_head="abcdef1",
+                                 own_head_since="t2")
         self.assertIsNotNone(s.note_signal(12, replied))
         self.assertEqual(s.pairs_to_run(self.GROUP, replied), [self.RT, self.SG])
 
@@ -2850,7 +2853,8 @@ class LaunchHoldTest(unittest.TestCase):
 class NoFindingsTest(unittest.TestCase):
     RT = Pair(12, "code", "red_team")
     SG = Pair(12, "code", "sage")
-    BEFORE = gh.OwnComments(head_oid="abcdef1234", ids=frozenset({"c:1"}))
+    BEFORE = gh.OwnComments(head_oid="abcdef1234", comment_ids=frozenset({"c:1"}),
+                            posted_for_head=False)
 
     def setUp(self):
         self.lookups = []
@@ -2881,11 +2885,20 @@ class NoFindingsTest(unittest.TestCase):
         self.assertIn("PR #12: no findings; posted the supervisor's comment.", log)
 
     def test_no_post_when_a_persona_posted(self):
-        after = gh.OwnComments("abcdef1234", frozenset({"c:1", "i:9"}))
+        after = gh.OwnComments("abcdef1234", frozenset({"c:1", "i:9"}), False)
         s = supervisor([ok(), ok("S2")], **self.wire(self.BEFORE, after))
         self.cycle(s)
         self.assertEqual(self.posts, [])
         self.assertEqual(self.lookups, [12, 12])
+
+    def test_no_duplicate_when_one_already_names_this_head(self):
+        # With the gate off every poll is a full round, and a quiet PR would
+        # collect one identical comment per poll.
+        said = gh.OwnComments("abcdef1234", frozenset({"c:1"}), True)
+        s = supervisor([ok(), ok("S2")], **self.wire(said, said))
+        _, log = self.cycle(s)
+        self.assertEqual(self.posts, [])
+        self.assertNotIn("WARN", log)
 
     def test_no_post_on_limit_or_failure(self):
         for second in (limited(), failed()):

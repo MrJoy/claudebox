@@ -305,7 +305,7 @@ class LaunchHoldTest(unittest.TestCase):
 
     def sig(self, **kw):
         base = dict(head_oid=self.HEAD, mode="code", newest_human="t1",
-                    newest_own="t2", own_head="abcdef1")
+                    newest_own="t3", own_head="abcdef1", own_head_since="t2")
         base.update(kw)
         return signals.Signal(**base)
 
@@ -333,10 +333,19 @@ class LaunchHoldTest(unittest.TestCase):
             ("t2", "y -claudebox (sage)", None),
             ("t3", "human", "c9"),
         ]
-        self.assertEqual(signals.newest_own(entries), ("t2", "c1"))
+        self.assertEqual(signals.newest_own(entries), ("t2", "c1", "t1"))
+
+    def test_newest_own_reports_the_oldest_comment_on_that_commit(self):
+        entries = [
+            ("t1", "a -claudebox (red_team)", "c1"),
+            ("t2", "human reply", None),
+            ("t3", "b -claudebox (sage)", "c1"),
+            ("t0", "c -claudebox (sage)", "c0"),
+        ]
+        self.assertEqual(signals.newest_own(entries), ("t3", "c1", "t1"))
 
     def test_newest_own_is_empty_without_marked_entries(self):
-        self.assertEqual(signals.newest_own([("t3", "human", "c9")]), ("", ""))
+        self.assertEqual(signals.newest_own([("t3", "human", "c9")]), ("", "", ""))
 
     def test_held_when_own_head_matches_and_no_newer_human(self):
         self.assertTrue(signals.held_at_launch(self.sig()))
@@ -345,11 +354,18 @@ class LaunchHoldTest(unittest.TestCase):
 
     def test_not_held_when_human_is_same_second_or_newer(self):
         self.assertFalse(signals.held_at_launch(self.sig(newest_human="t2")))
-        self.assertFalse(signals.held_at_launch(self.sig(newest_human="t3")))
+        self.assertFalse(signals.held_at_launch(self.sig(newest_human="t4")))
+
+    def test_not_held_when_a_human_replied_mid_round(self):
+        # red_team posts on the head at t2, the author replies at t2.5, sage
+        # posts at t3. The reply is older than claudebox's newest comment but
+        # nobody has answered it: the round that would have was still running.
+        self.assertFalse(signals.held_at_launch(self.sig(newest_human="t2.5")))
 
     def test_not_held_without_own_comment_or_commit(self):
         self.assertFalse(signals.held_at_launch(self.sig(newest_own="")))
         self.assertFalse(signals.held_at_launch(self.sig(own_head="")))
+        self.assertFalse(signals.held_at_launch(self.sig(own_head_since="")))
         self.assertFalse(signals.held_at_launch(self.sig(own_head="abc")))
         self.assertFalse(signals.held_at_launch(None))
         self.assertFalse(signals.held_at_launch(

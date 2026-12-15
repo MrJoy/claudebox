@@ -431,7 +431,7 @@ def pr_signal(snapshot: PRSnapshot, env: Mapping[str, str],
     if fetched is None:
         return None
     entries = _entries(*fetched)
-    own_stamp, own_head = signals.newest_own(
+    own_stamp, own_head, own_since = signals.newest_own(
         (stamp, body, sha) for _i, stamp, body, sha in entries)
     return signals.Signal(
         head_oid=snapshot.head_oid,
@@ -440,16 +440,24 @@ def pr_signal(snapshot: PRSnapshot, env: Mapping[str, str],
             (stamp, body) for _i, stamp, body, _sha in entries),
         newest_own=own_stamp,
         own_head=own_head,
+        own_head_since=own_since,
         own_ids=_own_ids(entries),
     )
 
 
 @dataclass(frozen=True)
 class OwnComments:
-    """A PR's head and claudebox's own comments on it, at one moment."""
+    """What the "No findings" check reads about a PR, at one moment."""
 
     head_oid: str
-    ids: FrozenSet[str]
+    # Every comment, review and inline comment, signed or not. A persona that
+    # forgot its signature has still posted, and so has a human mid-round;
+    # either way "No findings" would read wrong beside it.
+    comment_ids: FrozenSet[str]
+    # True when a supervisor "No findings" already names this head, so a
+    # repeat round (gate off, a session rotation, an unanswered "thanks")
+    # does not post the same comment again.
+    posted_for_head: bool
 
 
 def own_comments(number: int, env: Mapping[str, str],
@@ -457,7 +465,7 @@ def own_comments(number: int, env: Mapping[str, str],
     """OwnComments for this PR, or None when GitHub could not be read.
 
     The supervisor takes one before a group and one after it: a new id in the
-    second means a persona posted. None never reads as "nothing posted"; the
+    second means somebody posted. None never reads as "nothing posted"; the
     caller posts nothing on it.
     """
     fetched = _fetch_activity(number, env, run, ",headRefOid")
@@ -466,7 +474,16 @@ def own_comments(number: int, env: Mapping[str, str],
     head = fetched[0].get("headRefOid")
     if not isinstance(head, str) or not head:
         return None
-    return OwnComments(head_oid=head, ids=_own_ids(_entries(*fetched)))
+    entries = _entries(*fetched)
+    posted = any(
+        i.startswith("c:") and sha and head.startswith(sha)
+        for i, _stamp, _body, sha in entries
+    )
+    return OwnComments(
+        head_oid=head,
+        comment_ids=frozenset(i for i, *_rest in entries),
+        posted_for_head=posted,
+    )
 
 
 def post_no_findings(number: int, head_oid: str, env: Mapping[str, str],

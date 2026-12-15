@@ -761,6 +761,7 @@ class PRSignalTest(unittest.TestCase):
                            run=runner(Result(0, view), Result(0, inline)))
         self.assertEqual(got.own_head, "c1")
         self.assertEqual(got.newest_own, "2026-08-31T13:00:00Z")
+        self.assertEqual(got.own_head_since, "2026-08-31T13:00:00Z")
 
     def test_own_head_from_supervisor_comment(self):
         view = json.dumps({"comments": [
@@ -824,7 +825,33 @@ class OwnCommentsTest(unittest.TestCase):
         got = gh.own_comments(12, self.ENV, run=run)
         self.assertEqual(run.calls[0][-1], "comments,reviews,headRefOid")
         self.assertEqual(got, gh.OwnComments(
-            head_oid="abcdef1234", ids=frozenset({"c:IC_1", "i:7"})))
+            head_oid="abcdef1234", comment_ids=frozenset({"c:IC_1", "i:7"}),
+            posted_for_head=False))
+
+    def test_own_comments_counts_unsigned_comments_too(self):
+        # A persona that forgets its signature has still posted a finding,
+        # and "No findings" beside it would be false.
+        view = json.dumps({
+            "headRefOid": "abcdef1234",
+            "comments": [{"id": "IC_1", "createdAt": "t", "body": "unsigned finding"}],
+            "reviews": [{"id": "PRR_1", "submittedAt": "t", "body": "",
+                         "state": "COMMENTED"}]})
+        inline = json.dumps([{"id": 7, "created_at": "t", "body": "also unsigned"}])
+        got = gh.own_comments(12, self.ENV,
+                              run=runner(Result(0, view), Result(0, inline)))
+        self.assertEqual(got.comment_ids, frozenset({"c:IC_1", "i:7"}))
+
+    def test_own_comments_sees_a_no_findings_already_posted_for_this_head(self):
+        def got(head):
+            view = json.dumps({
+                "headRefOid": "abcdef1234",
+                "comments": [{"id": "IC_1", "createdAt": "t",
+                              "body": signals.no_findings_body(head)}],
+                "reviews": []})
+            return gh.own_comments(12, self.ENV,
+                                   run=runner(Result(0, view), Result(0, "[]")))
+        self.assertTrue(got("abcdef1234").posted_for_head)
+        self.assertFalse(got("1111111222").posted_for_head)
 
     def test_own_comments_none_on_failure_or_missing_head(self):
         view = json.dumps({"comments": [], "reviews": []})

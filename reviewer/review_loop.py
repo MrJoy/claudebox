@@ -817,19 +817,22 @@ class Supervisor:
         return before
 
     def _report_clean(self, pr: int, before) -> None:
-        """Post "No findings" when the round added no claudebox comment.
+        """Post "No findings" when the round added no comment at all.
 
         Compared on GitHub rather than read off the passes: a persona that ran
         `gh` to post is what counts, whatever its output says, and a thread
-        reply counts as posting. The head is the one seen before the round,
-        which is what the personas were handed.
+        reply counts as posting. Every new comment counts, signed or not, so a
+        persona that forgot its signature or a human who spoke mid-round both
+        stop the post. The head is the one seen before the round, which is
+        what the personas were handed. One that already says so for this head
+        is not repeated.
         """
         after = self.own_comments(pr)
         if after is None:
             log(f"WARN: could not read PR #{pr}'s comments after its review; "
                 "not posting \"No findings\".")
             return
-        if after.ids - before.ids:
+        if after.comment_ids - before.comment_ids or after.posted_for_head:
             return
         if self.post_no_findings(pr, before.head_oid):
             log(f"PR #{pr}: no findings; posted the supervisor's comment.")

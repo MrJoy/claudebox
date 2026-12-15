@@ -54,6 +54,9 @@ class Signal:
     newest_own: str = field(default="", compare=False)
     # The commit recorded by the newest MARKER comment that records one, or "".
     own_head: str = field(default="", compare=False)
+    # The oldest MARKER comment recording own_head: when claudebox started on
+    # that commit. A human comment after it may have landed mid-round.
+    own_head_since: str = field(default="", compare=False)
     # Ids of every MARKER comment the lookup saw.
     own_ids: FrozenSet[str] = field(default=frozenset(), compare=False)
 
@@ -94,22 +97,26 @@ def newest_unsigned(entries: Iterable[Tuple[Optional[str], Optional[str]]]) -> s
 
 def newest_own(
     entries: Iterable[Tuple[Optional[str], Optional[str], Optional[str]]],
-) -> Tuple[str, str]:
-    """(newest MARKER timestamp, commit of the newest MARKER entry that has one).
+) -> Tuple[str, str, str]:
+    """claudebox's newest comment, the commit it last recorded, and since when.
 
-    Entries are (timestamp, body, commit). The two halves can come from
-    different comments: a top-level finding records no commit, so the commit
-    comes from the newest one that does.
+    Entries are (timestamp, body, commit). Returns the newest MARKER
+    timestamp, the commit of the newest MARKER entry that records one, and
+    the oldest MARKER timestamp recording that same commit. The first two can
+    come from different comments: a top-level finding records no commit, so
+    the commit comes from the newest one that does.
     """
-    best_stamp, best_commit_stamp, commit = "", "", ""
-    for stamp, body, sha in entries:
-        if not isinstance(stamp, str) or not stamp or not is_own(body):
-            continue
-        if stamp > best_stamp:
-            best_stamp = stamp
-        if isinstance(sha, str) and sha and stamp > best_commit_stamp:
-            best_commit_stamp, commit = stamp, sha
-    return best_stamp, commit
+    own = [
+        (stamp, sha) for stamp, body, sha in entries
+        if isinstance(stamp, str) and stamp and is_own(body)
+    ]
+    newest = max((stamp for stamp, _sha in own), default="")
+    with_commit = [(stamp, sha) for stamp, sha in own if isinstance(sha, str) and sha]
+    if not with_commit:
+        return newest, "", ""
+    commit = max(with_commit)[1]
+    since = min(stamp for stamp, sha in with_commit if sha == commit)
+    return newest, commit, since
 
 
 def no_findings_body(head_oid: str) -> str:
@@ -137,9 +144,12 @@ def held_at_launch(sig: Optional[Signal]) -> bool:
     """
     if sig is None or is_degraded(sig):
         return False
-    if not sig.newest_own or len(sig.own_head) < 7:
+    if not sig.newest_own or not sig.own_head_since or len(sig.own_head) < 7:
         return False
-    if sig.newest_human and sig.newest_human >= sig.newest_own:
+    # Against claudebox's FIRST comment on the head, not its newest: a human
+    # who replied while a round was still posting has had no answer, however
+    # many personas posted after the reply.
+    if sig.newest_human and sig.newest_human >= sig.own_head_since:
         return False
     return sig.head_oid.startswith(sig.own_head)
 
@@ -279,6 +289,7 @@ class Tracker:
                 newest_human=cached.newest_human,
                 newest_own=cached.newest_own,
                 own_head=cached.own_head,
+                own_head_since=cached.own_head_since,
                 own_ids=cached.own_ids,
             )
         result = fetch(snapshot)
