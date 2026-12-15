@@ -13,7 +13,7 @@ outlives a cycle lives on Supervisor.
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Dict, FrozenSet, Iterable, Mapping, Optional, Tuple
+from typing import Dict, Iterable, Mapping, Optional, Tuple
 
 # Comments claudebox posts carry this, because personas/*/_shared.md tells every
 # persona to sign its findings with it. Author login is deliberately NOT
@@ -46,19 +46,14 @@ class Signal:
     # Timestamp of the newest comment that does not carry MARKER, or "".
     # ISO-8601 Z strings compare correctly as strings, so nothing here parses.
     newest_human: str
-    # claudebox's own comments, for the restart hold and the supervisor's "No
-    # findings" check. Outside equality on purpose: the gate compares Signals,
-    # and a fingerprint that moved on claudebox's own comment would re-review
-    # the PR after every pass.
-    # The newest MARKER comment's timestamp, or "".
-    newest_own: str = field(default="", compare=False)
+    # What claudebox's own comments say, for the restart hold. Outside equality
+    # on purpose: the gate compares Signals, and a fingerprint that moved on
+    # claudebox's own comment would re-review the PR after every pass.
     # The commit recorded by the newest MARKER comment that records one, or "".
     own_head: str = field(default="", compare=False)
-    # The oldest MARKER comment recording own_head: when claudebox started on
-    # that commit. A human comment after it may have landed mid-round.
+    # claudebox's first comment of the round on own_head (see covered_head).
+    # A human comment after it may have landed mid-round.
     own_head_since: str = field(default="", compare=False)
-    # Ids of every MARKER comment the lookup saw.
-    own_ids: FrozenSet[str] = field(default=frozenset(), compare=False)
 
 
 def is_own(body: Optional[str]) -> bool:
@@ -95,28 +90,41 @@ def newest_unsigned(entries: Iterable[Tuple[Optional[str], Optional[str]]]) -> s
     return best
 
 
-def newest_own(
+def covered_head(
     entries: Iterable[Tuple[Optional[str], Optional[str], Optional[str]]],
-) -> Tuple[str, str, str]:
-    """claudebox's newest comment, the commit it last recorded, and since when.
+) -> Tuple[str, str]:
+    """The commit claudebox last recorded, and the first comment of its round.
 
-    Entries are (timestamp, body, commit). Returns the newest MARKER
-    timestamp, the commit of the newest MARKER entry that records one, and
-    the oldest MARKER timestamp recording that same commit. The first two can
-    come from different comments: a top-level finding records no commit, so
-    the commit comes from the newest one that does.
+    Entries are (timestamp, body, commit). The commit is the one the newest
+    MARKER entry recording a commit names. Spellings that are prefixes of each
+    other are one commit, since a "No findings" names 7 characters where an
+    inline comment carries the full oid.
+
+    The round's first comment is the oldest MARKER entry on that commit, or an
+    older one recording no commit -- a top-level finding, which a round can
+    post before its first inline one -- that came after claudebox's last
+    comment on the commit before. A reply in an old thread records the old
+    commit, so only a comment older than the first one on this commit bounds
+    the search. Every rule here can only make the bound earlier, which reviews
+    more and holds less.
     """
     own = [
-        (stamp, sha) for stamp, body, sha in entries
+        (stamp, sha if isinstance(sha, str) else "") for stamp, body, sha in entries
         if isinstance(stamp, str) and stamp and is_own(body)
     ]
-    newest = max((stamp for stamp, _sha in own), default="")
-    with_commit = [(stamp, sha) for stamp, sha in own if isinstance(sha, str) and sha]
+    with_commit = [(stamp, sha) for stamp, sha in own if sha]
     if not with_commit:
-        return newest, "", ""
+        return "", ""
     commit = max(with_commit)[1]
-    since = min(stamp for stamp, sha in with_commit if sha == commit)
-    return newest, commit, since
+
+    def same(sha: str) -> bool:
+        return sha.startswith(commit) or commit.startswith(sha)
+
+    first = min(stamp for stamp, sha in with_commit if same(sha))
+    before = max((stamp for stamp, sha in with_commit if not same(sha) and stamp < first),
+                 default="")
+    loose = [stamp for stamp, sha in own if not sha and before < stamp < first]
+    return commit, min([first] + loose)
 
 
 def no_findings_body(head_oid: str) -> str:
@@ -138,17 +146,21 @@ def held_at_launch(sig: Optional[Signal]) -> bool:
     Asked once per PR, the first time a process sees it. The commit comes off
     GitHub, never from a date: a commit's date is when it was made, so one made
     before claudebox's last comment and pushed while the container was down
-    would look covered. Every doubt answers False, which reviews the PR, so a
-    wrong answer costs one review and never skips one. A human comment in the
-    same second as claudebox's newest counts as newer for that reason.
+    would look covered. Every doubt answers False, which reviews the PR. A
+    human comment in the same second as claudebox's counts as newer for that
+    reason.
+
+    It trusts the marker as the change gate does: a comment anyone signs
+    -claudebox counts as claudebox's, and so does a human's that mentions it in
+    prose. Either can hold a PR until its next push or unsigned comment.
     """
     if sig is None or is_degraded(sig):
         return False
-    if not sig.newest_own or not sig.own_head_since or len(sig.own_head) < 7:
+    if not sig.own_head_since or len(sig.own_head) < 7:
         return False
-    # Against claudebox's FIRST comment on the head, not its newest: a human
-    # who replied while a round was still posting has had no answer, however
-    # many personas posted after the reply.
+    # Against the round's FIRST comment, not claudebox's newest: a human who
+    # replied while a round was still posting has had no answer, however many
+    # personas posted after the reply.
     if sig.newest_human and sig.newest_human >= sig.own_head_since:
         return False
     return sig.head_oid.startswith(sig.own_head)
@@ -287,10 +299,8 @@ class Tracker:
                 head_oid=snapshot.head_oid,
                 mode=snapshot.mode,
                 newest_human=cached.newest_human,
-                newest_own=cached.newest_own,
                 own_head=cached.own_head,
                 own_head_since=cached.own_head_since,
-                own_ids=cached.own_ids,
             )
         result = fetch(snapshot)
         if stamp:

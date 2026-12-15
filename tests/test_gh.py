@@ -760,7 +760,6 @@ class PRSignalTest(unittest.TestCase):
         got = gh.pr_signal(self.SNAP, self.ENV,
                            run=runner(Result(0, view), Result(0, inline)))
         self.assertEqual(got.own_head, "c1")
-        self.assertEqual(got.newest_own, "2026-08-31T13:00:00Z")
         self.assertEqual(got.own_head_since, "2026-08-31T13:00:00Z")
 
     def test_own_head_from_supervisor_comment(self):
@@ -792,23 +791,20 @@ class PRSignalTest(unittest.TestCase):
                            run=runner(Result(0, view), Result(0, inline)))
         self.assertEqual(got.own_head, "old")
 
-    def test_own_ids_cover_marked_comments_only(self):
-        view = json.dumps({
-            "comments": [
-                {"id": "IC_1", "createdAt": "t", "body": "a -claudebox (sage)"},
-                {"id": "IC_2", "createdAt": "t", "body": "human"}],
-            "reviews": [
-                {"id": "PRR_1", "submittedAt": "t", "body": "b -claudebox (sage)",
-                 "state": "COMMENTED"},
-                {"id": "PRR_2", "submittedAt": "t", "body": "human",
-                 "state": "COMMENTED"}],
-        })
+    def test_a_round_that_opens_top_level_is_not_held_past_a_reply(self):
+        view = json.dumps({"comments": [
+            {"id": "IC_1", "createdAt": "2026-08-31T10:00:00Z",
+             "body": "blocking: x\n\n-claudebox (red_team)"},
+            {"id": "IC_2", "createdAt": "2026-08-31T10:02:00Z",
+             "body": "please address this"}], "reviews": []})
         inline = json.dumps([
-            {"id": 7, "created_at": "t", "body": "c -claudebox (sage)"},
-            {"id": 8, "created_at": "t", "body": "human"}])
+            {"id": 7, "created_at": "2026-08-31T10:05:00Z",
+             "body": "should-fix: y\n\n-claudebox (sage)",
+             "original_commit_id": self.SNAP.head_oid}])
         got = gh.pr_signal(self.SNAP, self.ENV,
                            run=runner(Result(0, view), Result(0, inline)))
-        self.assertEqual(got.own_ids, frozenset({"c:IC_1", "r:PRR_1", "i:7"}))
+        self.assertEqual(got.own_head_since, "2026-08-31T10:00:00Z")
+        self.assertFalse(signals.held_at_launch(got))
 
 
 class OwnCommentsTest(unittest.TestCase):

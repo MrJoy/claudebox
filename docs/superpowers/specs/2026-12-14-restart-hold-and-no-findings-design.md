@@ -46,8 +46,11 @@ findings. Two changes stop it.
   - the newest claudebox comment that records a commit names the PR's
     current head.
   Anything else reviews the PR, which is today's behavior. So a missing or
-  ambiguous record costs one review and never skips one. A failed lookup
-  (degraded fingerprint) never holds.
+  ambiguous record costs one review. A failed lookup (degraded fingerprint)
+  never holds. The record is whatever carries the `-claudebox` marker, which
+  anyone can write: a forged or prose mention can hold a PR until its next
+  push or unsigned comment. Accepted on PR #29, since claudebox is not run
+  against untrusted commenters.
 - **Restart hold, how it lifts.** The hold remembers the fingerprint it was
   taken at. The first poll whose fingerprint differs (new head, new human
   comment, mode change) drops it, and the PR's personas run as on first
