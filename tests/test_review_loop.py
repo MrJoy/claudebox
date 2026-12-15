@@ -1619,7 +1619,7 @@ class CycleGateTest(unittest.TestCase):
 
     def _held(self, snap):
         return signals.Signal(head_oid=snap.head_oid, mode=snap.mode,
-                              newest_human="", newest_own="t2",
+                              newest_human="",
                               own_head=snap.head_oid, own_head_since="t2")
 
     def test_main_holds_a_pr_claudebox_already_covered(self):
@@ -2795,7 +2795,7 @@ class ChangeGateTest(unittest.TestCase):
 
 class LaunchHoldTest(unittest.TestCase):
     HEAD = "abcdef1234"
-    HELD = signals.Signal(HEAD, "code", "", newest_own="t2", own_head="abcdef1",
+    HELD = signals.Signal(HEAD, "code", "", own_head="abcdef1",
                           own_head_since="t2")
     RT = Pair(12, "code", "red_team")
     SG = Pair(12, "code", "sage")
@@ -2817,7 +2817,7 @@ class LaunchHoldTest(unittest.TestCase):
     def test_moved_head_lifts_the_hold(self):
         s = supervisor([])
         s.note_signal(12, self.HELD)
-        moved = signals.Signal("bbbbbbb", "code", "", newest_own="t2", own_head="abcdef1",
+        moved = signals.Signal("bbbbbbb", "code", "", own_head="abcdef1",
                                own_head_since="t2")
         self.assertIn("reviewing it", s.note_signal(12, moved))
         self.assertEqual(s.held, {})
@@ -2826,7 +2826,7 @@ class LaunchHoldTest(unittest.TestCase):
     def test_new_human_comment_lifts_the_hold(self):
         s = supervisor([])
         s.note_signal(12, self.HELD)
-        replied = signals.Signal(self.HEAD, "code", "t3", newest_own="t2", own_head="abcdef1",
+        replied = signals.Signal(self.HEAD, "code", "t3", own_head="abcdef1",
                                  own_head_since="t2")
         self.assertIsNotNone(s.note_signal(12, replied))
         self.assertEqual(s.pairs_to_run(self.GROUP, replied), [self.RT, self.SG])

@@ -327,18 +327,23 @@ open PR once per persona. Now `Decider.note_signal` asks
 `signals.held_at_launch` about each PR the first time this process looks it
 up, and holds the PR when the commit recorded on claudebox's newest comment
 that records one is the current head and no unsigned comment is as new as
-claudebox's FIRST comment on that commit. The first, not the newest: a human
-who replied while a round was still posting has had no answer, however many
-personas posted after the reply. `Signal` carries those facts in
-`newest_own`, `own_head`, `own_head_since` and `own_ids`, filled by
+the FIRST comment of claudebox's round on that commit. The first, not the
+newest: a human who replied while a round was still posting has had no
+answer, however many personas posted after the reply. `signals.covered_head`
+finds it: the oldest comment on the commit, or an older top-level finding
+(which records no commit) posted since claudebox's last comment on the commit
+before, and a 7-character and a full spelling of one commit match. `Signal`
+carries the result in `own_head` and `own_head_since`, filled by
 `gh.pr_signal` from the
 lookup it already made: an inline comment's `original_commit_id`, a review's
 commit, the head a supervisor "No findings" names. A top-level finding records
 no commit, so the commit comes from an older comment, and a head that differs
 reviews the PR. Commit dates are never read: a commit made before claudebox's
 last comment and pushed while the container was down has an earlier date than
-the comment and would be skipped. Every doubt reviews the PR, so the hold can
-cost a review and can't lose one. `state.held` keeps the fingerprint the hold
+the comment and would be skipped. Every doubt reviews the PR. The hold
+trusts the `-claudebox` marker as the gate does, so a comment anyone signs, or
+a human's that mentions the marker in prose, counts as claudebox's and can
+hold a PR until its next push or unsigned comment. `state.held` keeps the fingerprint the hold
 was taken at; `gate_holds` holds the PR while the fingerprint is equal, and
 `note_signal` drops the entry the first time it differs, after which the
 PR's pairs run with no session, as on first sight. The hold is per PR, so a
@@ -603,7 +608,7 @@ All config is via environment variables (`.env.example` documents them). `AGENT`
 - `signals.Tracker` and `Supervisor.reviewed` must stay in memory. Persisting a
   fingerprint without persisting the session map would leave a fresh session
   that has never read the PR believing it had already reviewed it.
-- `Signal.newest_own`, `own_head`, `own_head_since` and `own_ids` are `compare=False`, and must
+- `Signal.own_head` and `own_head_since` are `compare=False`, and must
   stay so. The gate compares `Signal`s, and every pass posts claudebox's own
   comments: a fingerprint that moved on them would re-review a PR after every
   pass. `signals.Tracker` rebuilds a cached `Signal` field by field, so a new

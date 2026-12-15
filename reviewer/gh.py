@@ -436,10 +436,6 @@ def _entries(view: Mapping[str, Any], inline: List[Any]):
     return out
 
 
-def _own_ids(entries) -> FrozenSet[str]:
-    return frozenset(i for i, _stamp, body, _sha in entries if signals.is_own(body))
-
-
 def pr_signal(snapshot: PRSnapshot, env: Mapping[str, str],
               run: Callable[..., Any] = subprocess.run):
     """This PR's fingerprint, or None when GitHub could not be read.
@@ -456,17 +452,15 @@ def pr_signal(snapshot: PRSnapshot, env: Mapping[str, str],
     if fetched is None:
         return None
     entries = _entries(*fetched)
-    own_stamp, own_head, own_since = signals.newest_own(
+    own_head, own_since = signals.covered_head(
         (stamp, body, sha) for _i, stamp, body, sha in entries)
     return signals.Signal(
         head_oid=snapshot.head_oid,
         mode=snapshot.mode,
         newest_human=signals.newest_unsigned(
             (stamp, body) for _i, stamp, body, _sha in entries),
-        newest_own=own_stamp,
         own_head=own_head,
         own_head_since=own_since,
-        own_ids=_own_ids(entries),
     )
 
 
