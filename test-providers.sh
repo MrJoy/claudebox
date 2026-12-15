@@ -56,6 +56,12 @@ BIN="$WORK/bin"; mkdir -p "$BIN"
 # reached.
 cat >"$BIN/gh" <<'STUB'
 #!/bin/sh
+# AGENT=dsh stores the token in gh's own config: record how, since the token
+# must arrive on stdin with GH_TOKEN out of the way, or gh refuses to save it.
+if [ "$1" = "auth" ] && [ "$2" = "login" ]; then
+  printf '%s stdin=%s gh_token=%s' "$*" "$(cat)" "${GH_TOKEN-<unset>}" >"$HOME/gh-login"
+  exit 0
+fi
 # Stage two's inline-comment call. First, so it cannot fall through below.
 if [ "$1" = "api" ]; then printf '[]\n'; exit 0; fi
 if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
@@ -177,6 +183,28 @@ cat >"$BIN/claude" <<'STUB'
 } >"$HOME/dump"
 exit 42
 STUB
+# The AGENT=dsh probe, the dsh counterpart of the claude stub above: its argv,
+# the environment it was handed, the pass patch it was given (the second
+# --patch, which dsh_pass.py deletes once the pass is over, so it is read here),
+# the MCP patch the entrypoint wrote, and how gh was signed in.
+cat >"$BIN/dsh" <<'STUB'
+#!/usr/bin/env bash
+{
+  echo "ARGV $*"
+  for v in OLLAMA_API_KEY DSH_HOME DSH_TELEMETRY_DISABLED DSH_TELEMETRY_MODE \
+           DSH_PERMISSION_MODE DSH_MCP_PATCH LINEAR_API_KEY LINEAR_ENABLED \
+           VOYAGE_API_KEY ANTHROPIC_BASE_URL ANTHROPIC_MODEL GH_TOKEN; do
+    if [ -n "${!v+set}" ]; then echo "ENV $v=${!v}"; else echo "ENV $v=<unset>"; fi
+  done
+  patches=(); prev=""
+  for a in "$@"; do [ "$prev" = --patch ] && patches+=("$a"); prev="$a"; done
+  echo "PASSPATCH $(jq -c . "${patches[1]}")"
+  if [ -f "$HOME/dsh-mcp.patch.yml" ]; then echo "DSHMCP $(jq -c . "$HOME/dsh-mcp.patch.yml")"; fi
+  if [ -f "$HOME/gh-login" ]; then echo "GHLOGIN $(cat "$HOME/gh-login")"; fi
+  if [ -d "$DSH_HOME" ]; then echo "DSHHOME $(ls -A "$DSH_HOME" | tr '\n' ' ')"; fi
+} >"$HOME/dump"
+exit 42
+STUB
 chmod +x "$BIN"/*
 
 # A kindex-shaped store for the kindex cases, outside $HOME because each run
@@ -230,6 +258,11 @@ run_entrypoint() {
   # at the mount point directly, which has no .git under it.
   rm -rf "$HOME_DIR"; mkdir -p "$HOME_DIR/seed/.git" "$HOME_DIR/bare"
   [ "${PRESEED_WORK:-1}" = 0 ] || mkdir -p "$HOME_DIR/work/repo/.git"
+  # PRESEED_DSH=1 leaves a patch layer in DSH_HOME, as a previous container
+  # life's pass could have, for the case that asserts it is gone.
+  if [ "${PRESEED_DSH:-0}" = 1 ]; then
+    mkdir -p "$HOME_DIR/.dsh"; printf '[]\n' >"$HOME_DIR/.dsh/cordis.patch.yml"
+  fi
   # env -i so nothing from the caller's shell leaks in and quietly satisfies a
   # variable the case means to leave unset. Case-supplied vars come last, so a
   # case can override any default below (LITELLM_BIN, to test an image missing
@@ -329,6 +362,10 @@ wires() {
       # would silently truncate at its first blank line.
       ARGV:*) grep -qF -- "${expect#ARGV:}" <(awk '/^ENV /{exit} {print}' "$DUMP") || missing="$missing [argv missing: ${expect#ARGV:}]"; continue ;;
       NOARGV:*) grep -qF -- "${expect#NOARGV:}" <(awk '/^ENV /{exit} {print}' "$DUMP") && missing="$missing [argv should not have: ${expect#NOARGV:}]"; continue ;;
+      # DUMP:<substring> / NODUMP:<substring> -- anywhere in the probe's dump,
+      # for the dsh stub's PASSPATCH, DSHMCP, GHLOGIN and DSHHOME lines.
+      DUMP:*) grep -qF -- "${expect#DUMP:}" "$DUMP" || missing="$missing [dump missing: ${expect#DUMP:}]"; continue ;;
+      NODUMP:*) grep -qF -- "${expect#NODUMP:}" "$DUMP" && missing="$missing [dump should not have: ${expect#NODUMP:}]"; continue ;;
     esac
     grep -qxF "ENV $expect" "$DUMP" || missing="$missing $expect(was: $(grep "^ENV ${expect%%=*}=" "$DUMP" | sed 's/^ENV //'))"
   done
@@ -797,6 +834,51 @@ wires "kindex: VOYAGE_API_KEY with a store and Linear stays out of the linear se
 refuses "kindex: a store the image cannot open stops the container" \
   "kindex snapshot failed: kindex refused the copy: SchemaMigrationPending: schema 16 is newer than 15" \
   -- PROVIDER=ollama OLLAMA_API_KEY=k "${KINDEX_ON[@]}" KINDEX_PYTHON="$BIN/kindex-python-refuses"
+
+# --- AGENT=dsh -----------------------------------------------------------------
+# DeepSeek Harness talks to Ollama Cloud itself, so the backend block is skipped
+# whole: none of Claude's ANTHROPIC_* wiring may reach it, and PROVIDER means
+# nothing. What it does get is OLLAMA_API_KEY (dsh reads it by name), a fresh
+# DSH_HOME, telemetry off, and gh signed in through its config file, since dsh
+# scrubs GH_TOKEN from the shells it runs.
+refuses "dsh: no Ollama key" "AGENT=dsh needs OLLAMA_API_KEY" -- AGENT=dsh
+wires "dsh: Ollama key, fresh home, telemetry off, no Claude wiring" \
+  AGENT=dsh OLLAMA_API_KEY=k \
+  -- OLLAMA_API_KEY=k "DSH_HOME=$WORK/home/.dsh" DSH_TELEMETRY_DISABLED=1 \
+     DSH_TELEMETRY_MODE=DISABLED DSH_PERMISSION_MODE=danger-full-access \
+     ANTHROPIC_BASE_URL='<unset>' ANTHROPIC_MODEL='<unset>' DSH_MCP_PATCH='<unset>' \
+     'ARGV:--profile headless --patch /opt/claudebox/dsh/claudebox.patch.yml' \
+     'ARGV:--json --permission-mode danger-full-access --' \
+     'DUMP:"model":"deepseek-v4.1-flash:1214"' 'DUMP:"baseURL":"https://ollama.com/v1"' \
+     'DUMP:"personaSuffix":' 'LOG:provider=dsh (Ollama Cloud) model=deepseek-v4.1-flash:1214' \
+     'NODUMP:DSHMCP'
+wires "dsh: gh gets the token on stdin with GH_TOKEN out of the way" \
+  AGENT=dsh OLLAMA_API_KEY=k \
+  -- 'DUMP:GHLOGIN auth login --hostname github.com --with-token --insecure-storage stdin=x gh_token=<unset>' \
+     GH_TOKEN=x
+# Whatever a previous container life left in DSH_HOME is gone before the pass.
+PRESEED_DSH=1 wires "dsh: a stale DSH_HOME is emptied" \
+  AGENT=dsh OLLAMA_API_KEY=k \
+  -- 'NODUMP:cordis.patch.yml'
+wires "dsh: PROVIDER is ignored, with a warning" \
+  AGENT=dsh OLLAMA_API_KEY=k PROVIDER=custom \
+  -- 'LOG:PROVIDER=custom is ignored under AGENT=dsh' ANTHROPIC_BASE_URL='<unset>'
+wires "dsh: REVIEW_MODEL overrides the default" \
+  AGENT=dsh OLLAMA_API_KEY=k REVIEW_MODEL=glm-5.3 \
+  -- 'DUMP:"models":[{"id":"glm-5.3"}]' 'NODUMP:deepseek-v4.1-flash'
+wires "dsh: Linear goes into the MCP patch and out of the environment" \
+  AGENT=dsh OLLAMA_API_KEY=k LINEAR_API_KEY=lin_x \
+  -- LINEAR_API_KEY='<unset>' LINEAR_ENABLED=1 "DSH_MCP_PATCH=$WORK/home/dsh-mcp.patch.yml" \
+     'DUMP:"serverName":"linear","url":"https://mcp.linear.app/mcp","headers":{"Authorization":"Bearer lin_x"}' \
+     "ARGV:--patch $WORK/home/dsh-mcp.patch.yml --json" 'ARGV:Linear' \
+     'LOG:Linear MCP enabled' 'NOLOG:lin_x'
+wires "dsh: kindex runs behind the filter with the container profile" \
+  AGENT=dsh OLLAMA_API_KEY=k VOYAGE_API_KEY=pa-voy "${KINDEX_ON[@]}" \
+  -- VOYAGE_API_KEY='<unset>' \
+     'DUMP:"serverName":"kindex"' 'DUMP:/reviewer/mcp_filter.py","/opt/kindex/bin/kin-mcp"]' \
+     'DUMP:"env":{"KIN_PROFILE":"claudebox","VOYAGE_API_KEY":"pa-voy"}' \
+     'DUMP:"failOnStartupError":true' 'NODUMP:"linear"' 'NOARGV:--disallowedTools' \
+     'LOG:kindex MCP enabled'
 
 # --- Seed selection ----------------------------------------------------------
 # Which path the working clone is made from. The launcher mounts only the host

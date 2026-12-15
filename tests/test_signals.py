@@ -287,5 +287,129 @@ class TrackerTest(unittest.TestCase):
         self.assertEqual(self.calls, [12, 12])
 
 
+    def test_cache_keeps_own_comment_fields(self):
+        t = signals.Tracker()
+        sig = signals.Signal("abc", "code", "t1", own_head="abc", own_head_since="t2")
+        snap = Snap(updated_at="t1")
+        t.signal_for(snap, self.fetch(sig))
+        again = t.signal_for(snap, self.fetch(sig))
+        self.assertEqual(self.calls, [12])
+        self.assertEqual((again.own_head, again.own_head_since), ("abc", "t2"))
+
+
+class LaunchHoldTest(unittest.TestCase):
+    HEAD = "abcdef1234"
+
+    def sig(self, **kw):
+        base = dict(head_oid=self.HEAD, mode="code", newest_human="t1",
+                    own_head="abcdef1", own_head_since="t2")
+        base.update(kw)
+        return signals.Signal(**base)
+
+    def test_own_fields_do_not_affect_equality(self):
+        # The change gate compares Signals. claudebox's own comments must not
+        # move the fingerprint, or each one would trigger another review.
+        self.assertEqual(
+            signals.Signal("a", "code", "", own_head="a", own_head_since="t"),
+            signals.Signal("a", "code", ""))
+
+    def test_no_findings_body_round_trips(self):
+        body = signals.no_findings_body(self.HEAD)
+        self.assertEqual(body, "No findings at abcdef1.\n\n-claudebox (Supervisor)")
+        self.assertTrue(signals.is_own(body))
+        self.assertEqual(signals.no_findings_head(body), "abcdef1")
+
+    def test_no_findings_head_ignores_unsigned_text(self):
+        self.assertEqual(signals.no_findings_head("No findings at abcdef1."), "")
+        self.assertEqual(signals.no_findings_head(None), "")
+
+    def test_covered_head_takes_commit_from_newest_entry_that_has_one(self):
+        entries = [
+            ("t1", "x -claudebox (sage)", "c1"),
+            ("t2", "y -claudebox (sage)", None),
+            ("t3", "human", "c9"),
+        ]
+        self.assertEqual(signals.covered_head(entries), ("c1", "t1"))
+
+    def test_covered_head_reports_the_oldest_comment_on_that_commit(self):
+        entries = [
+            ("t1", "a -claudebox (red_team)", "c1"),
+            ("t2", "human reply", None),
+            ("t3", "b -claudebox (sage)", "c1"),
+            ("t0", "c -claudebox (sage)", "c0"),
+        ]
+        self.assertEqual(signals.covered_head(entries), ("c1", "t1"))
+
+    def test_covered_head_is_empty_without_marked_entries(self):
+        self.assertEqual(signals.covered_head([("t3", "human", "c9")]), ("", ""))
+
+    def test_a_top_level_finding_that_opens_the_round_is_the_bound(self):
+        # A whole-change finding goes up with gh pr comment and records no
+        # commit. When the round posts it first, a reply that lands before
+        # the first inline finding was still posted mid-round.
+        entries = [
+            ("t1", "blocking: x -claudebox (red_team)", None),
+            ("t2", "please address this", None),
+            ("t3", "should-fix: y -claudebox (sage)", "H"),
+        ]
+        self.assertEqual(signals.covered_head(entries), ("H", "t1"))
+        sig = signals.Signal("H" * 7, "code", signals.newest_unsigned(
+            (s, b) for s, b, _c in entries), own_head="HHHHHHH",
+            own_head_since=signals.covered_head(entries)[1])
+        self.assertFalse(signals.held_at_launch(sig))
+
+    def test_a_top_level_comment_from_before_the_previous_head_is_not(self):
+        entries = [
+            ("t0", "x -claudebox (sage)", None),
+            ("t1", "y -claudebox (sage)", "G"),
+            ("t3", "z -claudebox (sage)", "H"),
+        ]
+        self.assertEqual(signals.covered_head(entries), ("H", "t3"))
+
+    def test_short_and_full_spellings_of_a_commit_are_one_commit(self):
+        # An inline finding records the full oid, a "No findings" the first 7.
+        entries = [
+            ("t1", "x -claudebox (sage)", "abcdef1234567890"),
+            ("t2", signals.no_findings_body("abcdef1234567890"), "abcdef1"),
+        ]
+        self.assertEqual(signals.covered_head(entries), ("abcdef1", "t1"))
+
+    def test_a_reply_in_an_old_thread_does_not_move_the_bound(self):
+        # A persona answering in a thread opened on an older commit records
+        # that commit; the round's first finding on the head is still t1.
+        entries = [
+            ("t1", "x -claudebox (sage)", "H"),
+            ("t3", "Fair point. -claudebox (sage)", "old"),
+            ("t4", "y -claudebox (sage)", "H"),
+        ]
+        self.assertEqual(signals.covered_head(entries), ("H", "t1"))
+
+    def test_held_when_own_head_matches_and_no_newer_human(self):
+        self.assertTrue(signals.held_at_launch(self.sig()))
+        self.assertTrue(signals.held_at_launch(self.sig(own_head=self.HEAD)))
+        self.assertTrue(signals.held_at_launch(self.sig(newest_human="")))
+
+    def test_not_held_when_human_is_same_second_or_newer(self):
+        self.assertFalse(signals.held_at_launch(self.sig(newest_human="t2")))
+        self.assertFalse(signals.held_at_launch(self.sig(newest_human="t4")))
+
+    def test_not_held_when_a_human_replied_mid_round(self):
+        # red_team posts on the head at t2, the author replies at t2.5, sage
+        # posts at t3. The reply is older than claudebox's newest comment but
+        # nobody has answered it: the round that would have was still running.
+        self.assertFalse(signals.held_at_launch(self.sig(newest_human="t2.5")))
+
+    def test_not_held_without_own_comment_or_commit(self):
+        self.assertFalse(signals.held_at_launch(self.sig(own_head="")))
+        self.assertFalse(signals.held_at_launch(self.sig(own_head_since="")))
+        self.assertFalse(signals.held_at_launch(self.sig(own_head="abc")))
+        self.assertFalse(signals.held_at_launch(None))
+        self.assertFalse(signals.held_at_launch(
+            signals.degraded(Snap(head_oid=self.HEAD, updated_at="t1"))))
+
+    def test_not_held_when_head_moved(self):
+        self.assertFalse(signals.held_at_launch(self.sig(own_head="1111111")))
+
+
 if __name__ == "__main__":
     unittest.main()

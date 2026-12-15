@@ -1,0 +1,41 @@
+# claudebox's hardening for DeepSeek Harness (AGENT=dsh), passed as the first
+# --patch on every pass. Root-owned in the image, so a pass cannot edit it.
+#
+# Each entry targets a plugin of dsh's headless profile by id. dsh only WARNS
+# about an id it does not know and carries on, so a renamed plugin would quietly
+# come back on: dsh/check_patch.py runs at image build time and fails the build
+# unless every id below exists and ends up disabled. Measured against dsh
+# 0.3.0-rc.2; see docs/superpowers/specs/2026-12-14-dsh-agent-design.md.
+
+# The reviewed repo is untrusted input. By default dsh loads its AGENTS.md and
+# CLAUDE.md into the system prompt and its .agents/skills and .dsh/skills into
+# the skill catalog (all measured). These are the counterparts of Claude's
+# --strict-mcp-config and Codex's --ignore-user-config.
+- id: agent-instructions
+  disabled: true
+- id: skill
+  disabled: true
+- id: skill-filesystem
+  disabled: true
+- id: tool-skill
+  disabled: true
+# Downloads skill archives from GitHub at run time.
+- id: upstream-skills
+  disabled: true
+
+# Reporting to DeepSeek. session-log-deepseek uploads session logs with requests
+# to DeepSeek's own API, which a pass never makes, and is off regardless.
+# DSH_TELEMETRY_DISABLED is set in the environment as well.
+- id: session-log-deepseek
+  disabled: true
+- id: session-telemetry-otel
+  disabled: true
+- id: otel
+  disabled: true
+- id: plugin-package-inventory-deepseek
+  disabled: true
+
+# Web search is DeepSeek's search API and needs a DeepSeek key, which a pass
+# does not have. web_fetch stays, as Claude Code's WebFetch does.
+- id: web-search-deepseek
+  disabled: true

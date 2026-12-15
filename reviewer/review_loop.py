@@ -22,10 +22,11 @@ import sys
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
-from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
 
 import codex_mcp
 import codex_pass
+import dsh_pass
 import gh
 import graph_snapshot
 import kindex_tools
@@ -55,8 +56,10 @@ MAX_CONSECUTIVE_FAILURES = 3
 
 
 # Which CLI runs a review pass. Claude Code by default; Codex runs on a ChatGPT
-# subscription login (docs/superpowers/specs/2026-10-16-codex-agent-design.md).
-AGENTS = ("claude", "codex")
+# subscription login (docs/superpowers/specs/2026-10-16-codex-agent-design.md);
+# DeepSeek Harness runs on Ollama Cloud
+# (docs/superpowers/specs/2026-12-14-dsh-agent-design.md).
+AGENTS = ("claude", "codex", "dsh")
 
 
 def parse_agent(env: Mapping[str, str]) -> str:
@@ -421,8 +424,15 @@ class Supervisor:
         persona_phases: Optional[Dict[Tuple[str, str], int]] = None,
         plan_max_rounds: int = 0,
         agent: str = "claude",
+        own_comments: Optional[Callable[[int], Optional["gh.OwnComments"]]] = None,
+        post_no_findings: Optional[Callable[[int, str], bool]] = None,
     ):
         self.agent = agent
+        # The supervisor's one comment. Both or neither: with either missing,
+        # a clean round posts nothing, which is how the unit tests that do not
+        # concern it stay off GitHub.
+        self.own_comments = own_comments
+        self.post_no_findings = post_no_findings
         self.review_prompts = review_prompts
         self.followup_prompts = followup_prompts
         self.model = model
@@ -466,6 +476,13 @@ class Supervisor:
     @property
     def reviewed(self):
         return self.state.reviewed
+
+    @property
+    def held(self):
+        return self.state.held
+
+    def note_signal(self, pr: int, signal: Optional["signals_mod.Signal"]) -> Optional[str]:
+        return self.decider.note_signal(pr, signal)
 
     @property
     def owed(self) -> Set[Pair]:
@@ -576,6 +593,16 @@ class Supervisor:
 
     def _run_one(self, pair: Pair, prompt: str, session_id: Optional[str]):
         try:
+            if self.agent == "dsh":
+                return dsh_pass.run_pass(
+                    pair=pair,
+                    prompt=prompt,
+                    session_id=session_id,
+                    persona_prompt=self.system_prompt_for(pair),
+                    model=self.model,
+                    mcp_args=self.mcp_args,
+                    cwd=self.cwd,
+                )
             if self.agent == "codex":
                 return codex_pass.run_pass(
                     pair=pair,
@@ -690,6 +717,7 @@ class Supervisor:
                 )
                 reason = signals_mod.change_reason(prior, signal) or "no session"
                 log(f"PR #{group.pr} [{group.mode}]: {reason}.")
+            before = self._before_round(group, to_run)
             results = self.run_group(group, to_run)
 
             any_success = False
@@ -718,6 +746,11 @@ class Supervisor:
                 else:
                     group_failures += 1
                     self._record_failure(pair)
+
+            if before is not None and all(
+                results.get(p) is not None and results[p].rc == 0 for p in to_run
+            ):
+                self._report_clean(group.pr, before)
 
             # Evaluated at the barrier rather than per pass. A success anywhere
             # in the group resets it: the provider is alive.
@@ -765,6 +798,48 @@ class Supervisor:
             log("Owed next cycle: " + " ".join(str(p) for p in sorted(self.owed)) + ".")
         return outcome
 
+    def _before_round(self, group: Group, to_run: Sequence[Pair]):
+        """claudebox's own comments on the PR before a full round, or None.
+
+        None also when the round is not full: a group narrowed to what a cut
+        owed, or to the pairs the gate let through, is part of a round whose
+        other personas ran on an earlier cycle and may have posted then. A
+        persona at PLAN_MAX_ROUNDS has stopped for good and does not count.
+        """
+        if self.own_comments is None or self.post_no_findings is None:
+            return None
+        if set(to_run) != {p for p in group.pairs if not self._capped(p)}:
+            return None
+        before = self.own_comments(group.pr)
+        if before is None:
+            log(f"WARN: could not read PR #{group.pr}'s comments before its "
+                "review; it gets no \"No findings\" comment this round.")
+        return before
+
+    def _report_clean(self, pr: int, before) -> None:
+        """Post "No findings" when the round added no comment at all.
+
+        Compared on GitHub rather than read off the passes: a persona that ran
+        `gh` to post is what counts, whatever its output says, and a thread
+        reply counts as posting. Every new comment counts, signed or not, so a
+        persona that forgot its signature or a human who spoke mid-round both
+        stop the post. The head is the one seen before the round, which is
+        what the personas were handed. One that already says so for this head
+        is not repeated.
+        """
+        after = self.own_comments(pr)
+        if after is None:
+            log(f"WARN: could not read PR #{pr}'s comments after its review; "
+                "not posting \"No findings\".")
+            return
+        if after.comment_ids - before.comment_ids or after.posted_for_head:
+            return
+        if self.post_no_findings(pr, before.head_oid):
+            log(f"PR #{pr}: no findings; posted the supervisor's comment.")
+        else:
+            log(f"WARN: could not post the supervisor's \"No findings\" "
+                f"comment on PR #{pr}.")
+
     def _record_success(
         self, pair: Pair, result, signal: Optional["signals_mod.Signal"] = None
     ) -> None:
@@ -797,6 +872,15 @@ def preflight(env: Mapping[str, str]) -> Tuple[str, Dict[str, List[personas_mod.
         mode: personas_mod.resolve(mode, persona_dir, env)
         for mode in personas_mod.REVIEW_MODES
     }
+    if parse_agent(env) == "dsh":
+        # dsh renders the persona as a template, so text it would refuse costs
+        # a startup error here rather than a failed pass per pair per cycle.
+        for mode, ps in resolved.items():
+            for p in ps:
+                problem = dsh_pass.template_problem(p.prompt)
+                if problem:
+                    raise ConfigError(
+                        f"{mode} persona {p.id} cannot run under AGENT=dsh: {problem}.")
     # Validated here as well as in main, because --check returns before main's
     # config block and a typo should cost a startup error rather than a clone
     # and a translator. Reads only the environment, which is what --check is
@@ -830,6 +914,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             # caller with no provider in its environment (the hosted control
             # plane, a unit test) can still check the selector and personas.
             providers.validate(env)
+        elif check_provider and parse_agent(env) == "dsh":
+            dsh_pass.check_env(env)
         if check_only:
             return 0
         agent = parse_agent(env)
@@ -915,7 +1001,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     "than the image's, rebuild with `claudebox.sh build`, which pins "
                     "the image to the host's version; or run with --no-kindex."
                 )
-            if agent != "codex":
+            # Claude only: Codex has enabled_tools, and dsh runs kin-mcp
+            # behind mcp_filter.py, which allows READ_TOOLS itself.
+            if agent == "claude":
                 kindex_deny = kindex_tools.deny_args(
                     env.get("KINDEX_TOOLS_FILE") or "/opt/kindex/tools.txt")
             log("kindex: read-only snapshot of the host store ready; "
@@ -932,7 +1020,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except ConfigError as exc:
         die(str(exc))
 
-    if agent != "codex":
+    if agent == "dsh":
+        # The entrypoint writes this file only when Linear or kindex is on.
+        dsh_mcp = env.get("DSH_MCP_PATCH", "")
+        if dsh_mcp and os.path.isfile(dsh_mcp):
+            mcp_args = ["--patch", dsh_mcp]
+    elif agent == "claude":
         mcp_args = ["--strict-mcp-config"]
         mcp_config = env.get("MCP_CONFIG_FILE", "")
         if mcp_config and os.path.isfile(mcp_config):
@@ -954,6 +1047,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         persona_phases={(m, p.id): p.phase for m, ps in resolved.items() for p in ps},
         plan_max_rounds=plan_max_rounds,
         agent=agent,
+        # subprocess.run is looked up per call, not bound here, so a test
+        # that stubs it reaches these too.
+        own_comments=lambda n: gh.own_comments(n, env, run=subprocess.run),
+        post_no_findings=lambda n, head: gh.post_no_findings(
+            n, head, env, run=subprocess.run),
     )
     tracker = signals_mod.Tracker()
 
@@ -1047,6 +1145,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                             "skipping it.")
                 if sig is not None:
                     signals_by_pr[snap.number] = sig
+                held_line = supervisor.note_signal(snap.number, sig)
+                if held_line:
+                    log(held_line)
 
         groups = supervisor.build_groups([(s.number, s.mode) for s in snapshots])
         skipped = [

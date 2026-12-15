@@ -10,7 +10,8 @@ Everything here is pure. The GitHub calls live in gh.py, and the state that
 outlives a cycle lives on Supervisor.
 """
 
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Dict, Iterable, Mapping, Optional, Tuple
 
@@ -22,6 +23,12 @@ from typing import Dict, Iterable, Mapping, Optional, Tuple
 MARKER = "-claudebox"
 
 _OFF = ("0", "false", "no", "off")
+
+# How the supervisor signs the one comment it posts itself. It carries MARKER,
+# so the change gate reads it as claudebox's own like any persona's finding.
+SUPERVISOR_SIGNATURE = "-claudebox (Supervisor)"
+
+_NO_FINDINGS_RE = re.compile(r"No findings at ([0-9a-f]{7,40})\.")
 
 
 @dataclass(frozen=True)
@@ -39,6 +46,14 @@ class Signal:
     # Timestamp of the newest comment that does not carry MARKER, or "".
     # ISO-8601 Z strings compare correctly as strings, so nothing here parses.
     newest_human: str
+    # What claudebox's own comments say, for the restart hold. Outside equality
+    # on purpose: the gate compares Signals, and a fingerprint that moved on
+    # claudebox's own comment would re-review the PR after every pass.
+    # The commit recorded by the newest MARKER comment that records one, or "".
+    own_head: str = field(default="", compare=False)
+    # claudebox's first comment of the round on own_head (see covered_head).
+    # A human comment after it may have landed mid-round.
+    own_head_since: str = field(default="", compare=False)
 
 
 def is_own(body: Optional[str]) -> bool:
@@ -73,6 +88,82 @@ def newest_unsigned(entries: Iterable[Tuple[Optional[str], Optional[str]]]) -> s
         if stamp > best:
             best = stamp
     return best
+
+
+def covered_head(
+    entries: Iterable[Tuple[Optional[str], Optional[str], Optional[str]]],
+) -> Tuple[str, str]:
+    """The commit claudebox last recorded, and the first comment of its round.
+
+    Entries are (timestamp, body, commit). The commit is the one the newest
+    MARKER entry recording a commit names. Spellings that are prefixes of each
+    other are one commit, since a "No findings" names 7 characters where an
+    inline comment carries the full oid.
+
+    The round's first comment is the oldest MARKER entry on that commit, or an
+    older one recording no commit -- a top-level finding, which a round can
+    post before its first inline one -- that came after claudebox's last
+    comment on the commit before. A reply in an old thread records the old
+    commit, so only a comment older than the first one on this commit bounds
+    the search. Every rule here can only make the bound earlier, which reviews
+    more and holds less.
+    """
+    own = [
+        (stamp, sha if isinstance(sha, str) else "") for stamp, body, sha in entries
+        if isinstance(stamp, str) and stamp and is_own(body)
+    ]
+    with_commit = [(stamp, sha) for stamp, sha in own if sha]
+    if not with_commit:
+        return "", ""
+    commit = max(with_commit)[1]
+
+    def same(sha: str) -> bool:
+        return sha.startswith(commit) or commit.startswith(sha)
+
+    first = min(stamp for stamp, sha in with_commit if same(sha))
+    before = max((stamp for stamp, sha in with_commit if not same(sha) and stamp < first),
+                 default="")
+    loose = [stamp for stamp, sha in own if not sha and before < stamp < first]
+    return commit, min([first] + loose)
+
+
+def no_findings_body(head_oid: str) -> str:
+    """The comment the supervisor posts when a round comes up clean."""
+    return f"No findings at {head_oid[:7]}.\n\n{SUPERVISOR_SIGNATURE}"
+
+
+def no_findings_head(body: Optional[str]) -> str:
+    """The commit a supervisor "No findings" comment names, or ""."""
+    if not is_own(body):
+        return ""
+    match = _NO_FINDINGS_RE.search(body or "")
+    return match.group(1) if match else ""
+
+
+def held_at_launch(sig: Optional[Signal]) -> bool:
+    """True when claudebox already covered this PR's head and nobody spoke since.
+
+    Asked once per PR, the first time a process sees it. The commit comes off
+    GitHub, never from a date: a commit's date is when it was made, so one made
+    before claudebox's last comment and pushed while the container was down
+    would look covered. Every doubt answers False, which reviews the PR. A
+    human comment in the same second as claudebox's counts as newer for that
+    reason.
+
+    It trusts the marker as the change gate does: a comment anyone signs
+    -claudebox counts as claudebox's, and so does a human's that mentions it in
+    prose. Either can hold a PR until its next push or unsigned comment.
+    """
+    if sig is None or is_degraded(sig):
+        return False
+    if not sig.own_head_since or len(sig.own_head) < 7:
+        return False
+    # Against the round's FIRST comment, not claudebox's newest: a human who
+    # replied while a round was still posting has had no answer, however many
+    # personas posted after the reply.
+    if sig.newest_human and sig.newest_human >= sig.own_head_since:
+        return False
+    return sig.head_oid.startswith(sig.own_head)
 
 
 def _epoch(stamp: str) -> float:
@@ -208,6 +299,8 @@ class Tracker:
                 head_oid=snapshot.head_oid,
                 mode=snapshot.mode,
                 newest_human=cached.newest_human,
+                own_head=cached.own_head,
+                own_head_since=cached.own_head_since,
             )
         result = fetch(snapshot)
         if stamp:

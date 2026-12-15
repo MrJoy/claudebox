@@ -51,6 +51,20 @@ class StateStore(ABC):
 
     @property
     @abstractmethod
+    def held(self) -> MutableMapping[int, "signals_mod.Signal"]:
+        """PRs held at first sight, and the fingerprint each was held at.
+
+        A PR goes in when claudebox had already covered its head before this
+        process saw it, and comes out the first time its fingerprint differs.
+        """
+
+    @property
+    @abstractmethod
+    def seen(self) -> Set[int]:
+        """PRs the restart hold has already been asked about."""
+
+    @property
+    @abstractmethod
     def owed(self) -> Set[Pair]:
         """Pairs the last cycle owed but did not run.
 
@@ -94,6 +108,8 @@ class MemoryStateStore(StateStore):
         self._passes_done: Dict[Pair, int] = {}
         self._rounds: Dict[Pair, int] = {}
         self._reviewed: Dict[Pair, signals_mod.Signal] = {}
+        self._held: Dict[int, signals_mod.Signal] = {}
+        self._seen: Set[int] = set()
         self._owed: Set[Pair] = set()
         self._cut_group: Optional[Tuple[int, str]] = None
 
@@ -112,6 +128,14 @@ class MemoryStateStore(StateStore):
     @property
     def reviewed(self) -> Dict[Pair, "signals_mod.Signal"]:
         return self._reviewed
+
+    @property
+    def held(self) -> Dict[int, "signals_mod.Signal"]:
+        return self._held
+
+    @property
+    def seen(self) -> Set[int]:
+        return self._seen
 
     @property
     def owed(self) -> Set[Pair]:

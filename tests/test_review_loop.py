@@ -1286,6 +1286,9 @@ class ParseAgentTest(unittest.TestCase):
     def test_codex(self):
         self.assertEqual(review_loop.parse_agent({"AGENT": "codex"}), "codex")
 
+    def test_dsh(self):
+        self.assertEqual(review_loop.parse_agent({"AGENT": "dsh"}), "dsh")
+
     def test_unknown_is_refused(self):
         with self.assertRaises(ConfigError) as ctx:
             review_loop.parse_agent({"AGENT": "gpt"})
@@ -1321,6 +1324,37 @@ class AgentCheckTest(unittest.TestCase):
         rc, out, err = self._run(["--check", "--provider"], env)
         self.assertEqual(rc, 1)
         self.assertIn("OLLAMA_API_KEY", err)
+
+    def test_check_provider_needs_the_ollama_key_under_dsh(self):
+        rc, out, err = self._run(["--check", "--provider"], preflight_env(AGENT="dsh"))
+        self.assertEqual(rc, 1)
+        self.assertIn("AGENT=dsh needs OLLAMA_API_KEY", err)
+
+    def test_check_provider_ignores_provider_under_dsh(self):
+        # PROVIDER means nothing to dsh, so a value only Claude could use is no
+        # reason to refuse.
+        env = preflight_env(AGENT="dsh", OLLAMA_API_KEY="k", PROVIDER="custom")
+        rc, out, err = self._run(["--check", "--provider"], env)
+        self.assertEqual(rc, 0, err)
+
+    def test_check_refuses_a_persona_dsh_would_render_differently(self):
+        tree = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tree, ignore_errors=True)
+        shutil.copytree(SHIPPED_PERSONAS, tree, dirs_exist_ok=True)
+        with open(os.path.join(tree, "code", "sage.md"), "a") as fh:
+            fh.write("\nUse {{model}} wisely.\n")
+        env = preflight_env(AGENT="dsh", OLLAMA_API_KEY="k", PERSONA_DIR=tree)
+        rc, out, err = self._run(["--check"], env)
+        self.assertEqual(rc, 1)
+        self.assertIn("code persona sage cannot run under AGENT=dsh", err)
+        # The same tree is fine for an agent that passes text verbatim.
+        env["AGENT"] = "claude"
+        rc, out, err = self._run(["--check"], env)
+        self.assertEqual(rc, 0, err)
+
+    def test_the_shipped_personas_run_under_dsh(self):
+        rc, out, err = self._run(["--check"], preflight_env(AGENT="dsh", OLLAMA_API_KEY="k"))
+        self.assertEqual(rc, 0, err)
 
 
 class CodexDispatchTest(unittest.TestCase):
@@ -1374,6 +1408,57 @@ class CodexDispatchTest(unittest.TestCase):
         with contextlib.redirect_stdout(buf):
             s.run_cycle(grouped(Pair(12, "code", "red_team")))
         self.assertIn("could not run codex", buf.getvalue())
+
+
+class DshDispatchTest(unittest.TestCase):
+    _patch = CodexDispatchTest._patch
+
+    def _supervisor(self):
+        return review_loop.Supervisor(
+            personas={"code": ["red_team"], "plan": []},
+            persona_prompts={("code", "red_team"): "rt"},
+            review_prompts={"code": "review #{{PR}}"},
+            followup_prompts={"code": "recheck #{{PR}}"},
+            model="deepseek-v4.1-flash:1214",
+            mcp_args=["--patch", "/h/dsh-mcp.patch.yml"],
+            cwd=".",
+            max_passes_per_session=0,
+            agent="dsh",
+        )
+
+    def test_dsh_agent_dispatches_to_dsh_pass(self):
+        s = self._supervisor()
+        dsh_calls, other_calls = [], []
+
+        def dsh(**kwargs):
+            dsh_calls.append(kwargs)
+            return ok("session-1")
+
+        self._patch(review_loop.dsh_pass, dsh)
+        self._patch(review_loop.codex_pass, lambda **kw: other_calls.append(kw) or ok())
+        self._patch(review_loop.passes, lambda **kw: other_calls.append(kw) or ok())
+        pair = Pair(12, "code", "red_team")
+        expected_system = s.system_prompt_for(pair)
+        with contextlib.redirect_stdout(io.StringIO()):
+            s.run_cycle(grouped(pair))
+        self.assertEqual(other_calls, [])
+        self.assertEqual(len(dsh_calls), 1)
+        self.assertEqual(dsh_calls[0]["persona_prompt"], expected_system)
+        self.assertEqual(dsh_calls[0]["model"], "deepseek-v4.1-flash:1214")
+        self.assertEqual(dsh_calls[0]["mcp_args"], ["--patch", "/h/dsh-mcp.patch.yml"])
+        self.assertEqual(s.sessions[pair], "session-1")
+
+    def test_spawn_failure_names_the_agent(self):
+        s = self._supervisor()
+
+        def boom(**kwargs):
+            raise OSError(2, "No such file or directory")
+
+        self._patch(review_loop.dsh_pass, boom)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            s.run_cycle(grouped(Pair(12, "code", "red_team")))
+        self.assertIn("could not run dsh", buf.getvalue())
 
 
 class ModelSwitchTest(unittest.TestCase):
@@ -1484,7 +1569,7 @@ class CycleGateTest(unittest.TestCase):
     has to run before the tracker rather than after it.
     """
 
-    def _cycle(self, snapshots, **env):
+    def _cycle(self, snapshots, make_signal=None, **env):
         original = os.environ.copy()
         os.environ.clear()
         base = dict(
@@ -1512,6 +1597,8 @@ class CycleGateTest(unittest.TestCase):
 
         def pr_signal(snap, env, **kwargs):
             looked_up.append(snap.number)
+            if make_signal is not None:
+                return make_signal(snap)
             return signals.Signal(head_oid=snap.head_oid, mode=snap.mode, newest_human="")
 
         original_signal = review_loop.gh.pr_signal
@@ -1529,6 +1616,25 @@ class CycleGateTest(unittest.TestCase):
     def _snap(self, number=12, age=3600.0, mode="code"):
         stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - age))
         return gh.PRSnapshot(number, mode, "abc", stamp)
+
+    def _held(self, snap):
+        return signals.Signal(head_oid=snap.head_oid, mode=snap.mode,
+                              newest_human="",
+                              own_head=snap.head_oid, own_head_since="t2")
+
+    def test_main_holds_a_pr_claudebox_already_covered(self):
+        snap = gh.PRSnapshot(12, "code", "abcdef1234", self._snap().updated_at)
+        looked_up, reviewed, log = self._cycle([snap], make_signal=self._held)
+        self.assertEqual(looked_up, [12])
+        self.assertEqual(reviewed, [])
+        self.assertIn("holding it until a push or a reply", log)
+
+    def test_main_with_the_gate_off_never_holds(self):
+        snap = gh.PRSnapshot(12, "code", "abcdef1234", self._snap().updated_at)
+        _, reviewed, log = self._cycle(
+            [snap], make_signal=self._held, REVIEW_ON_CHANGE="0")
+        self.assertEqual(reviewed, [12])
+        self.assertNotIn("holding it", log)
 
     def test_a_finished_plan_is_logged_as_finished_not_unchanged(self):
         # "Unchanged" would tell the operator a push will wake it, and under
@@ -1879,6 +1985,24 @@ class KindexWiringTest(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("CODEX_MCP_DIR", err)
         self.assertIsNone(captured["mcp_args"])
+
+    def test_main_dsh_passes_the_mcp_patch_and_no_deny_list(self):
+        # kindex's allowlist is mcp_filter.py's job under dsh, so neither
+        # Claude's flags nor its deny list may reach a dsh argv.
+        env = self._env(AGENT="dsh")
+        patch = os.path.join(os.path.dirname(self.mcp), "dsh-mcp.patch.yml")
+        with open(patch, "w") as fh:
+            fh.write("[]")
+        env["DSH_MCP_PATCH"] = patch
+        _, _, _, captured = self._main(env)
+        self.assertEqual(captured["mcp_args"], ["--patch", patch])
+        self.assertTrue(os.path.isfile(os.path.join(self.data_dir, "kindex.db")))
+
+    def test_main_dsh_without_the_patch_file_has_no_mcp_args(self):
+        env = self._env(AGENT="dsh", DSH_MCP_PATCH="/nonexistent/dsh-mcp.patch.yml")
+        env.pop("KINDEX_ENABLED")
+        _, _, _, captured = self._main(env)
+        self.assertEqual(captured["mcp_args"], [])
 
     def test_disabled_means_no_snapshot_and_no_flag(self):
         env = self._env()
@@ -2667,6 +2791,179 @@ class ChangeGateTest(unittest.TestCase):
                 {12: self.SIG_A, 34: self.SIG_OTHER},
             )
         self.assertEqual(s.owed, {self.OTHER_RT, self.OTHER_SG, self.RT})
+
+
+class LaunchHoldTest(unittest.TestCase):
+    HEAD = "abcdef1234"
+    HELD = signals.Signal(HEAD, "code", "", own_head="abcdef1",
+                          own_head_since="t2")
+    RT = Pair(12, "code", "red_team")
+    SG = Pair(12, "code", "sage")
+    GROUP = review_loop.Group(12, "code", (RT, SG))
+
+    def test_first_sight_holds_and_runs_nothing(self):
+        s = supervisor([])
+        line = s.note_signal(12, self.HELD)
+        self.assertIn("abcdef1", line)
+        self.assertIn("holding it until a push or a reply", line)
+        self.assertEqual(s.pairs_to_run(self.GROUP, self.HELD), [])
+
+    def test_only_first_sight_can_hold(self):
+        s = supervisor([])
+        self.assertIsNone(s.note_signal(12, signals.Signal("x", "code", "")))
+        self.assertIsNone(s.note_signal(12, self.HELD))
+        self.assertEqual(s.pairs_to_run(self.GROUP, self.HELD), [self.RT, self.SG])
+
+    def test_moved_head_lifts_the_hold(self):
+        s = supervisor([])
+        s.note_signal(12, self.HELD)
+        moved = signals.Signal("bbbbbbb", "code", "", own_head="abcdef1",
+                               own_head_since="t2")
+        self.assertIn("reviewing it", s.note_signal(12, moved))
+        self.assertEqual(s.held, {})
+        self.assertEqual(s.pairs_to_run(self.GROUP, moved), [self.RT, self.SG])
+
+    def test_new_human_comment_lifts_the_hold(self):
+        s = supervisor([])
+        s.note_signal(12, self.HELD)
+        replied = signals.Signal(self.HEAD, "code", "t3", own_head="abcdef1",
+                                 own_head_since="t2")
+        self.assertIsNotNone(s.note_signal(12, replied))
+        self.assertEqual(s.pairs_to_run(self.GROUP, replied), [self.RT, self.SG])
+
+    def test_an_unmoved_fingerprint_keeps_the_hold_quietly(self):
+        s = supervisor([])
+        s.note_signal(12, self.HELD)
+        self.assertIsNone(s.note_signal(12, self.HELD))
+        self.assertEqual(s.pairs_to_run(self.GROUP, self.HELD), [])
+
+    def test_held_pairs_are_not_owed(self):
+        s = supervisor([])
+        s.note_signal(12, self.HELD)
+        self.assertEqual(s.debt_for(self.GROUP, self.HELD), [])
+
+    def test_a_held_pr_is_skipped_by_a_cycle(self):
+        s = supervisor([])
+        s.note_signal(12, self.HELD)
+        with contextlib.redirect_stdout(io.StringIO()):
+            s.run_cycle([self.GROUP], {12: self.HELD})
+        self.assertEqual(s.attempted, [])
+
+
+class NoFindingsTest(unittest.TestCase):
+    RT = Pair(12, "code", "red_team")
+    SG = Pair(12, "code", "sage")
+    BEFORE = gh.OwnComments(head_oid="abcdef1234", comment_ids=frozenset({"c:1"}),
+                            posted_for_head=False)
+
+    def setUp(self):
+        self.lookups = []
+        self.posts = []
+
+    def wire(self, *lookups, post_ok=True):
+        queue = list(lookups)
+
+        def own_comments(pr):
+            self.lookups.append(pr)
+            return queue.pop(0) if queue else None
+
+        def post(pr, head):
+            self.posts.append((pr, head))
+            return post_ok
+        return dict(own_comments=own_comments, post_no_findings=post)
+
+    def cycle(self, s, groups=None):
+        groups = groups or s.build_groups([(12, "code")])
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            outcome = s.run_cycle(groups)
+        return outcome, out.getvalue()
+
+    def test_posts_when_all_succeed_and_nothing_new(self):
+        s = supervisor([ok(), ok("S2")], **self.wire(self.BEFORE, self.BEFORE))
+        _, log = self.cycle(s)
+        self.assertEqual(self.posts, [(12, "abcdef1234")])
+        self.assertIn("PR #12: no findings; posted the supervisor's comment.", log)
+
+    def test_no_post_when_a_persona_posted(self):
+        after = gh.OwnComments("abcdef1234", frozenset({"c:1", "i:9"}), False)
+        s = supervisor([ok(), ok("S2")], **self.wire(self.BEFORE, after))
+        self.cycle(s)
+        self.assertEqual(self.posts, [])
+        self.assertEqual(self.lookups, [12, 12])
+
+    def test_no_duplicate_when_one_already_names_this_head(self):
+        # With the gate off every poll is a full round, and a quiet PR would
+        # collect one identical comment per poll.
+        said = gh.OwnComments("abcdef1234", frozenset({"c:1"}), True)
+        s = supervisor([ok(), ok("S2")], **self.wire(said, said))
+        _, log = self.cycle(s)
+        self.assertEqual(self.posts, [])
+        self.assertNotIn("WARN", log)
+
+    def test_no_post_on_limit_or_failure(self):
+        for second in (limited(), failed()):
+            with self.subTest(result=second):
+                self.posts.clear()
+                s = supervisor([ok(), second], **self.wire(self.BEFORE, self.BEFORE))
+                self.cycle(s)
+                self.assertEqual(self.posts, [])
+
+    def test_no_post_when_the_pool_refused_a_pair(self):
+        rt = self.RT
+
+        class Refusing(FakeSupervisor):
+            def run_group(inner, group, to_run):
+                return {rt: ok()}
+
+        defaults = dict(
+            personas={"code": ["red_team", "sage"], "plan": ["red_team"]},
+            persona_prompts={("code", "red_team"): "rt", ("code", "sage"): "sg",
+                             ("plan", "red_team"): "rt"},
+            review_prompts={"code": "r", "plan": "p"},
+            followup_prompts={"code": "f", "plan": "q"},
+            model="m", mcp_args=[], cwd=".", max_passes_per_session=0,
+            max_concurrent=1)
+        s = Refusing([], **defaults, **self.wire(self.BEFORE, self.BEFORE))
+        self.cycle(s)
+        self.assertEqual(self.posts, [])
+
+    def test_no_post_when_narrowed_to_owed(self):
+        s = supervisor([ok()], **self.wire(self.BEFORE, self.BEFORE))
+        s.owed = {self.SG}
+        self.cycle(s)
+        self.assertEqual(self.lookups, [])
+        self.assertEqual(self.posts, [])
+
+    def test_failed_lookup_or_post_warns_and_continues(self):
+        cases = [
+            ((None, self.BEFORE), True, "could not read PR #12's comments before"),
+            ((self.BEFORE, None), True, "could not read PR #12's comments after"),
+            ((self.BEFORE, self.BEFORE), False, "could not post the supervisor's"),
+        ]
+        for lookups, post_ok, warning in cases:
+            with self.subTest(warning=warning):
+                s = supervisor([ok(), ok("S2")], **self.wire(*lookups, post_ok=post_ok))
+                outcome, log = self.cycle(s)
+                self.assertEqual(outcome, review_loop.CYCLE_OK)
+                self.assertIn("WARN: " + warning, log)
+                self.assertNotIn("posted the supervisor's comment", log)
+
+    def test_capped_pairs_do_not_block_the_post(self):
+        s = supervisor(
+            [ok()],
+            personas={"code": ["red_team"], "plan": ["red_team", "sage"]},
+            persona_prompts={("code", "red_team"): "rt", ("plan", "red_team"): "rt",
+                             ("plan", "sage"): "sg"},
+            plan_max_rounds=1,
+            **self.wire(self.BEFORE, self.BEFORE))
+        s.rounds[Pair(12, "plan", "sage")] = 1
+        self.cycle(s, s.build_groups([(12, "plan")]))
+        self.assertEqual(self.posts, [(12, "abcdef1234")])
+
+    def test_without_the_callables_nothing_is_looked_up(self):
+        s = supervisor([ok(), ok("S2")])
+        _, log = self.cycle(s)
+        self.assertNotIn("no findings", log)
 
 
 class AbandonBackoffTest(unittest.TestCase):

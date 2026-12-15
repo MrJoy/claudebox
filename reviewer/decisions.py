@@ -129,16 +129,44 @@ class Decider:
         both mean "run it". A pair with no session always runs, which is what
         makes first sight, a session dropped by record_failure, and
         MAX_PASSES_PER_SESSION rotation work without knowing about the gate.
-        A plan pair at PLAN_MAX_ROUNDS holds whatever the signal says.
+        A plan pair at PLAN_MAX_ROUNDS holds whatever the signal says. A PR
+        under the restart hold holds while its fingerprint has not moved.
         """
         if self.capped(pair):
             return True
         if signal is None:
             return False
+        if self.state.held.get(pair.pr) == signal:
+            return True
         return (
             self.state.sessions.get(pair) is not None
             and self.state.reviewed.get(pair) == signal
         )
+
+    def note_signal(
+        self, pr: int, signal: Optional["signals_mod.Signal"]
+    ) -> Optional[str]:
+        """Take or lift the restart hold. Returns a line for the log, or None.
+
+        Asked every cycle for every PR the gate looked up. Only the first
+        sighting can take a hold: after that, this process has its own record
+        of the PR, and the gate's ordinary rules apply. A hold lifts the first
+        time the fingerprint differs from the one it was taken at, and the
+        PR's pairs then run as they would have on first sight, with no session.
+        """
+        state = self.state
+        if pr not in state.seen:
+            state.seen.add(pr)
+            if signals_mod.held_at_launch(signal):
+                state.held[pr] = signal
+                return (f"PR #{pr}: nothing new since claudebox's last comment "
+                        f"on {signal.own_head[:7]}; holding it until a push or "
+                        "a reply.")
+            return None
+        if pr in state.held and state.held[pr] != signal:
+            del state.held[pr]
+            return f"PR #{pr}: activity since the restart hold; reviewing it."
+        return None
 
     def capped(self, pair: Pair) -> bool:
         """True when a plan pair has completed PLAN_MAX_ROUNDS rounds.

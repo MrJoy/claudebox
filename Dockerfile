@@ -1,13 +1,16 @@
 # syntax=docker/dockerfile:1
 #
-# PR-reviewer image: Claude Code CLI + GitHub CLI.
+# PR-reviewer image: Claude Code CLI + GitHub CLI, with Codex and DeepSeek
+# Harness as alternative agents.
 #
 # At runtime Claude Code talks to the configured model provider (Ollama Cloud,
 # Anthropic, or any Anthropic-compatible endpoint — no proxy needed) and runs in
 # non-interactive "YOLO" mode against a read-only copy of a repo, posting review
 # comments via a privilege-minimized GitHub token. See README.md for usage.
 
-FROM node:22-bookworm-slim
+# Node 24: DeepSeek Harness requires ^24.22.3. Claude Code and Codex run on it
+# unchanged.
+FROM node:24-bookworm-slim
 
 # --- OS packages -----------------------------------------------------------
 # git + ca-certificates: clone/fetch over https; jq/curl: scripting; gnupg:
@@ -44,6 +47,16 @@ RUN npm install -g @anthropic-ai/claude-code
 ARG CODEX_VERSION=0.162.1
 RUN npm install -g @openai/codex@${CODEX_VERSION} \
  && codex --version
+
+# --- DeepSeek Harness ------------------------------------------------------
+# For AGENT=dsh, which runs review passes through DeepSeek Harness against
+# Ollama Cloud (docs/superpowers/specs/2026-12-14-dsh-agent-design.md). A
+# developer preview that promises breaking changes, so pinned to the version
+# dsh_pass.py and dsh/claudebox.patch.yml were measured against. A bump must
+# get through dsh/check_patch.py below and a live `claudebox.sh test`.
+ARG DSH_VERSION=0.3.0-rc.2
+RUN npm install -g @deepseek-ai/dsh@${DSH_VERSION} \
+ && dsh --version
 
 # --- Anthropic -> OpenAI translator (LiteLLM) ------------------------------
 # For PROVIDER=workersai and PROVIDER=openai. Cloudflare's Workers AI models
@@ -172,6 +185,12 @@ COPY reviewer/ /opt/claudebox/reviewer/
 # Every tool the allowlist names must still exist in the pinned kindex. A read
 # tool renamed by a bump would otherwise be denied by omission, silently.
 RUN python3 -c 'import sys; sys.path.insert(0, "/opt/claudebox/reviewer"); import kindex_tools; have = set(open("/opt/kindex/tools.txt").read().split()); gone = sorted(kindex_tools.READ_TOOLS - have); sys.exit("kindex_tools.READ_TOOLS names tools this kindex lacks: " + ", ".join(gone) if gone else 0)'
+# The hardening patch every dsh pass gets first. Root-owned, so a pass cannot
+# edit it. dsh only warns about a patch entry it does not recognize, so the
+# check fails the build unless every plugin the patch disables still exists
+# and comes out disabled.
+COPY dsh/ /opt/claudebox/dsh/
+RUN python3 /opt/claudebox/dsh/check_patch.py /opt/claudebox/dsh/claudebox.patch.yml
 # The Workers AI normalizer, which entrypoint.sh runs between LiteLLM and
 # Cloudflare for PROVIDER=workersai. Stdlib-only, so it runs on the python3
 # installed above with no venv of its own. See the file header for why it exists.
