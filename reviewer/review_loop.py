@@ -471,6 +471,13 @@ class Supervisor:
         return self.state.reviewed
 
     @property
+    def held(self):
+        return self.state.held
+
+    def note_signal(self, pr: int, signal: Optional["signals_mod.Signal"]) -> Optional[str]:
+        return self.decider.note_signal(pr, signal)
+
+    @property
     def owed(self) -> Set[Pair]:
         return self.state.owed
 
@@ -1078,6 +1085,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                             "skipping it.")
                 if sig is not None:
                     signals_by_pr[snap.number] = sig
+                held_line = supervisor.note_signal(snap.number, sig)
+                if held_line:
+                    log(held_line)
 
         groups = supervisor.build_groups([(s.number, s.mode) for s in snapshots])
         skipped = [

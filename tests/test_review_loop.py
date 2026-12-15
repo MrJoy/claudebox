@@ -1569,7 +1569,7 @@ class CycleGateTest(unittest.TestCase):
     has to run before the tracker rather than after it.
     """
 
-    def _cycle(self, snapshots, **env):
+    def _cycle(self, snapshots, make_signal=None, **env):
         original = os.environ.copy()
         os.environ.clear()
         base = dict(
@@ -1597,6 +1597,8 @@ class CycleGateTest(unittest.TestCase):
 
         def pr_signal(snap, env, **kwargs):
             looked_up.append(snap.number)
+            if make_signal is not None:
+                return make_signal(snap)
             return signals.Signal(head_oid=snap.head_oid, mode=snap.mode, newest_human="")
 
         original_signal = review_loop.gh.pr_signal
@@ -1614,6 +1616,25 @@ class CycleGateTest(unittest.TestCase):
     def _snap(self, number=12, age=3600.0, mode="code"):
         stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - age))
         return gh.PRSnapshot(number, mode, "abc", stamp)
+
+    def _held(self, snap):
+        return signals.Signal(head_oid=snap.head_oid, mode=snap.mode,
+                              newest_human="", newest_own="t2",
+                              own_head=snap.head_oid)
+
+    def test_main_holds_a_pr_claudebox_already_covered(self):
+        snap = gh.PRSnapshot(12, "code", "abcdef1234", self._snap().updated_at)
+        looked_up, reviewed, log = self._cycle([snap], make_signal=self._held)
+        self.assertEqual(looked_up, [12])
+        self.assertEqual(reviewed, [])
+        self.assertIn("holding it until a push or a reply", log)
+
+    def test_main_with_the_gate_off_never_holds(self):
+        snap = gh.PRSnapshot(12, "code", "abcdef1234", self._snap().updated_at)
+        _, reviewed, log = self._cycle(
+            [snap], make_signal=self._held, REVIEW_ON_CHANGE="0")
+        self.assertEqual(reviewed, [12])
+        self.assertNotIn("holding it", log)
 
     def test_a_finished_plan_is_logged_as_finished_not_unchanged(self):
         # "Unchanged" would tell the operator a push will wake it, and under
@@ -2770,6 +2791,60 @@ class ChangeGateTest(unittest.TestCase):
                 {12: self.SIG_A, 34: self.SIG_OTHER},
             )
         self.assertEqual(s.owed, {self.OTHER_RT, self.OTHER_SG, self.RT})
+
+
+class LaunchHoldTest(unittest.TestCase):
+    HEAD = "abcdef1234"
+    HELD = signals.Signal(HEAD, "code", "", newest_own="t2", own_head="abcdef1")
+    RT = Pair(12, "code", "red_team")
+    SG = Pair(12, "code", "sage")
+    GROUP = review_loop.Group(12, "code", (RT, SG))
+
+    def test_first_sight_holds_and_runs_nothing(self):
+        s = supervisor([])
+        line = s.note_signal(12, self.HELD)
+        self.assertIn("abcdef1", line)
+        self.assertIn("holding it until a push or a reply", line)
+        self.assertEqual(s.pairs_to_run(self.GROUP, self.HELD), [])
+
+    def test_only_first_sight_can_hold(self):
+        s = supervisor([])
+        self.assertIsNone(s.note_signal(12, signals.Signal("x", "code", "")))
+        self.assertIsNone(s.note_signal(12, self.HELD))
+        self.assertEqual(s.pairs_to_run(self.GROUP, self.HELD), [self.RT, self.SG])
+
+    def test_moved_head_lifts_the_hold(self):
+        s = supervisor([])
+        s.note_signal(12, self.HELD)
+        moved = signals.Signal("bbbbbbb", "code", "", newest_own="t2", own_head="abcdef1")
+        self.assertIn("reviewing it", s.note_signal(12, moved))
+        self.assertEqual(s.held, {})
+        self.assertEqual(s.pairs_to_run(self.GROUP, moved), [self.RT, self.SG])
+
+    def test_new_human_comment_lifts_the_hold(self):
+        s = supervisor([])
+        s.note_signal(12, self.HELD)
+        replied = signals.Signal(self.HEAD, "code", "t3", newest_own="t2", own_head="abcdef1")
+        self.assertIsNotNone(s.note_signal(12, replied))
+        self.assertEqual(s.pairs_to_run(self.GROUP, replied), [self.RT, self.SG])
+
+    def test_an_unmoved_fingerprint_keeps_the_hold_quietly(self):
+        s = supervisor([])
+        s.note_signal(12, self.HELD)
+        self.assertIsNone(s.note_signal(12, self.HELD))
+        self.assertEqual(s.pairs_to_run(self.GROUP, self.HELD), [])
+
+    def test_held_pairs_are_not_owed(self):
+        s = supervisor([])
+        s.note_signal(12, self.HELD)
+        self.assertEqual(s.debt_for(self.GROUP, self.HELD), [])
+
+    def test_a_held_pr_is_skipped_by_a_cycle(self):
+        s = supervisor([])
+        s.note_signal(12, self.HELD)
+        with contextlib.redirect_stdout(io.StringIO()):
+            s.run_cycle([self.GROUP], {12: self.HELD})
+        self.assertEqual(s.attempted, [])
 
 
 class AbandonBackoffTest(unittest.TestCase):
