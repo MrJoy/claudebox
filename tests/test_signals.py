@@ -287,5 +287,77 @@ class TrackerTest(unittest.TestCase):
         self.assertEqual(self.calls, [12, 12])
 
 
+    def test_cache_keeps_own_comment_fields(self):
+        t = signals.Tracker()
+        sig = signals.Signal("abc", "code", "t1", newest_own="t2",
+                             own_head="abc", own_ids=frozenset({"c:1"}))
+        snap = Snap(updated_at="t1")
+        t.signal_for(snap, self.fetch(sig))
+        again = t.signal_for(snap, self.fetch(sig))
+        self.assertEqual(self.calls, [12])
+        self.assertEqual(
+            (again.newest_own, again.own_head, again.own_ids),
+            ("t2", "abc", frozenset({"c:1"})))
+
+
+class LaunchHoldTest(unittest.TestCase):
+    HEAD = "abcdef1234"
+
+    def sig(self, **kw):
+        base = dict(head_oid=self.HEAD, mode="code", newest_human="t1",
+                    newest_own="t2", own_head="abcdef1")
+        base.update(kw)
+        return signals.Signal(**base)
+
+    def test_own_fields_do_not_affect_equality(self):
+        # The change gate compares Signals. claudebox's own comments must not
+        # move the fingerprint, or each one would trigger another review.
+        self.assertEqual(
+            signals.Signal("a", "code", "", newest_own="t", own_head="a",
+                           own_ids=frozenset({"x"})),
+            signals.Signal("a", "code", ""))
+
+    def test_no_findings_body_round_trips(self):
+        body = signals.no_findings_body(self.HEAD)
+        self.assertEqual(body, "No findings at abcdef1.\n\n-claudebox (Supervisor)")
+        self.assertTrue(signals.is_own(body))
+        self.assertEqual(signals.no_findings_head(body), "abcdef1")
+
+    def test_no_findings_head_ignores_unsigned_text(self):
+        self.assertEqual(signals.no_findings_head("No findings at abcdef1."), "")
+        self.assertEqual(signals.no_findings_head(None), "")
+
+    def test_newest_own_takes_commit_from_newest_entry_that_has_one(self):
+        entries = [
+            ("t1", "x -claudebox (sage)", "c1"),
+            ("t2", "y -claudebox (sage)", None),
+            ("t3", "human", "c9"),
+        ]
+        self.assertEqual(signals.newest_own(entries), ("t2", "c1"))
+
+    def test_newest_own_is_empty_without_marked_entries(self):
+        self.assertEqual(signals.newest_own([("t3", "human", "c9")]), ("", ""))
+
+    def test_held_when_own_head_matches_and_no_newer_human(self):
+        self.assertTrue(signals.held_at_launch(self.sig()))
+        self.assertTrue(signals.held_at_launch(self.sig(own_head=self.HEAD)))
+        self.assertTrue(signals.held_at_launch(self.sig(newest_human="")))
+
+    def test_not_held_when_human_is_same_second_or_newer(self):
+        self.assertFalse(signals.held_at_launch(self.sig(newest_human="t2")))
+        self.assertFalse(signals.held_at_launch(self.sig(newest_human="t3")))
+
+    def test_not_held_without_own_comment_or_commit(self):
+        self.assertFalse(signals.held_at_launch(self.sig(newest_own="")))
+        self.assertFalse(signals.held_at_launch(self.sig(own_head="")))
+        self.assertFalse(signals.held_at_launch(self.sig(own_head="abc")))
+        self.assertFalse(signals.held_at_launch(None))
+        self.assertFalse(signals.held_at_launch(
+            signals.degraded(Snap(head_oid=self.HEAD, updated_at="t1"))))
+
+    def test_not_held_when_head_moved(self):
+        self.assertFalse(signals.held_at_launch(self.sig(own_head="1111111")))
+
+
 if __name__ == "__main__":
     unittest.main()

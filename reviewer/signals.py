@@ -10,9 +10,10 @@ Everything here is pure. The GitHub calls live in gh.py, and the state that
 outlives a cycle lives on Supervisor.
 """
 
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Dict, Iterable, Mapping, Optional, Tuple
+from typing import Dict, FrozenSet, Iterable, Mapping, Optional, Tuple
 
 # Comments claudebox posts carry this, because personas/*/_shared.md tells every
 # persona to sign its findings with it. Author login is deliberately NOT
@@ -22,6 +23,12 @@ from typing import Dict, Iterable, Mapping, Optional, Tuple
 MARKER = "-claudebox"
 
 _OFF = ("0", "false", "no", "off")
+
+# How the supervisor signs the one comment it posts itself. It carries MARKER,
+# so the change gate reads it as claudebox's own like any persona's finding.
+SUPERVISOR_SIGNATURE = "-claudebox (Supervisor)"
+
+_NO_FINDINGS_RE = re.compile(r"No findings at ([0-9a-f]{7,40})\.")
 
 
 @dataclass(frozen=True)
@@ -39,6 +46,16 @@ class Signal:
     # Timestamp of the newest comment that does not carry MARKER, or "".
     # ISO-8601 Z strings compare correctly as strings, so nothing here parses.
     newest_human: str
+    # claudebox's own comments, for the restart hold and the supervisor's "No
+    # findings" check. Outside equality on purpose: the gate compares Signals,
+    # and a fingerprint that moved on claudebox's own comment would re-review
+    # the PR after every pass.
+    # The newest MARKER comment's timestamp, or "".
+    newest_own: str = field(default="", compare=False)
+    # The commit recorded by the newest MARKER comment that records one, or "".
+    own_head: str = field(default="", compare=False)
+    # Ids of every MARKER comment the lookup saw.
+    own_ids: FrozenSet[str] = field(default=frozenset(), compare=False)
 
 
 def is_own(body: Optional[str]) -> bool:
@@ -73,6 +90,58 @@ def newest_unsigned(entries: Iterable[Tuple[Optional[str], Optional[str]]]) -> s
         if stamp > best:
             best = stamp
     return best
+
+
+def newest_own(
+    entries: Iterable[Tuple[Optional[str], Optional[str], Optional[str]]],
+) -> Tuple[str, str]:
+    """(newest MARKER timestamp, commit of the newest MARKER entry that has one).
+
+    Entries are (timestamp, body, commit). The two halves can come from
+    different comments: a top-level finding records no commit, so the commit
+    comes from the newest one that does.
+    """
+    best_stamp, best_commit_stamp, commit = "", "", ""
+    for stamp, body, sha in entries:
+        if not isinstance(stamp, str) or not stamp or not is_own(body):
+            continue
+        if stamp > best_stamp:
+            best_stamp = stamp
+        if isinstance(sha, str) and sha and stamp > best_commit_stamp:
+            best_commit_stamp, commit = stamp, sha
+    return best_stamp, commit
+
+
+def no_findings_body(head_oid: str) -> str:
+    """The comment the supervisor posts when a round comes up clean."""
+    return f"No findings at {head_oid[:7]}.\n\n{SUPERVISOR_SIGNATURE}"
+
+
+def no_findings_head(body: Optional[str]) -> str:
+    """The commit a supervisor "No findings" comment names, or ""."""
+    if not is_own(body):
+        return ""
+    match = _NO_FINDINGS_RE.search(body or "")
+    return match.group(1) if match else ""
+
+
+def held_at_launch(sig: Optional[Signal]) -> bool:
+    """True when claudebox already covered this PR's head and nobody spoke since.
+
+    Asked once per PR, the first time a process sees it. The commit comes off
+    GitHub, never from a date: a commit's date is when it was made, so one made
+    before claudebox's last comment and pushed while the container was down
+    would look covered. Every doubt answers False, which reviews the PR, so a
+    wrong answer costs one review and never skips one. A human comment in the
+    same second as claudebox's newest counts as newer for that reason.
+    """
+    if sig is None or is_degraded(sig):
+        return False
+    if not sig.newest_own or len(sig.own_head) < 7:
+        return False
+    if sig.newest_human and sig.newest_human >= sig.newest_own:
+        return False
+    return sig.head_oid.startswith(sig.own_head)
 
 
 def _epoch(stamp: str) -> float:
@@ -208,6 +277,9 @@ class Tracker:
                 head_oid=snapshot.head_oid,
                 mode=snapshot.mode,
                 newest_human=cached.newest_human,
+                newest_own=cached.newest_own,
+                own_head=cached.own_head,
+                own_ids=cached.own_ids,
             )
         result = fetch(snapshot)
         if stamp:
