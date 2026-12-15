@@ -222,9 +222,25 @@ overrides. Three things are deliberate:
 - **Personas never resolve a thread.** Resolving is the author's call, and the
   GraphQL mutation for it is believed to need Contents write on a
   fine-grained token (unmeasured), which boundary 3 rules out.
-- **The supervisor posts nothing.** The model runs `gh` itself, as it always
-  has. A root-owned helper that enforced the anchor fallback and the signature
-  in code was considered and deferred until logs show models fumbling the call.
+- **The supervisor posts one thing.** The model runs `gh` for every finding,
+  as it always has. A root-owned helper that enforced the anchor fallback and
+  the signature in code was considered and deferred until logs show models
+  fumbling the call. The supervisor's only comment is "No findings" (below),
+  founder ruling 2026-12-14; until then it posted nothing.
+
+**"No findings".** When a PR's personas all finish a round and none of them
+posted, the supervisor posts `No findings at <head[:7]>.`, signed
+`-claudebox (Supervisor)` (`signals.no_findings_body`). A clean PR would
+otherwise carry no claudebox comment, and the restart hold below would have
+nothing to go on. `Supervisor._before_round` reads claudebox's own comment ids
+with `gh.own_comments` before the group runs, and only for a full round:
+every pair that isn't at `PLAN_MAX_ROUNDS` is running, so a group narrowed to
+what a cut owed never posts. `_report_clean` reads them again after the
+barrier and posts only when every pass succeeded and no new id appeared. A
+thread reply is a new id, so it counts as posting. The answer comes from
+GitHub, never from a pass's output: what was posted is what counts. A failed
+lookup or post is a WARN and posts nothing. The marker in the signature keeps
+the change gate from reading the comment as a human event.
 
 ### Change-driven re-review
 
@@ -299,8 +315,28 @@ four triggers actually fired.
 that is required rather than deferred.** `sessions` is in-memory only, so a
 persisted fingerprint would come back after a restart the session map did
 not, and a session that has never read the PR would believe, from the
-fingerprint alone, that it already had. A restart still re-reviews each pair
-once, exactly as it did before this existed.
+fingerprint alone, that it already had.
+
+**The restart hold reads GitHub instead.** A restart used to re-review every
+open PR once per persona. Now `Decider.note_signal` asks
+`signals.held_at_launch` about each PR the first time this process looks it
+up, and holds the PR when claudebox has commented, no unsigned comment is as
+new as claudebox's newest, and the commit recorded on claudebox's newest
+comment that records one is the current head. `Signal` carries those facts in
+`newest_own`, `own_head` and `own_ids`, filled by `gh.pr_signal` from the
+lookup it already made: an inline comment's `original_commit_id`, a review's
+commit, the head a supervisor "No findings" names. A top-level finding records
+no commit, so the commit comes from an older comment, and a head that differs
+reviews the PR. Commit dates are never read: a commit made before claudebox's
+last comment and pushed while the container was down has an earlier date than
+the comment and would be skipped. Every doubt reviews the PR, so the hold can
+cost a review and can't lose one. `state.held` keeps the fingerprint the hold
+was taken at; `gate_holds` holds the PR while the fingerprint is equal, and
+`note_signal` drops the entry the first time it differs, after which the
+PR's pairs run with no session, as on first sight. The hold is per PR, so a
+persona a limit cut before the restart waits for the PR to move like the
+rest. It needs the gate: with `REVIEW_ON_CHANGE=0` there is no fingerprint
+and nothing holds.
 
 **`owed` runs ahead of the gate.** `pairs_to_run` checks what a group owes
 before it asks `signals_by_pr` anything, so a pair a limit or a failure cut
@@ -556,6 +592,11 @@ All config is via environment variables (`.env.example` documents them). `AGENT`
 - `signals.Tracker` and `Supervisor.reviewed` must stay in memory. Persisting a
   fingerprint without persisting the session map would leave a fresh session
   that has never read the PR believing it had already reviewed it.
+- `Signal.newest_own`, `own_head` and `own_ids` are `compare=False`, and must
+  stay so. The gate compares `Signal`s, and every pass posts claudebox's own
+  comments: a fingerprint that moved on them would re-review a PR after every
+  pass. `signals.Tracker` rebuilds a cached `Signal` field by field, so a new
+  field goes there too.
 - `test-personas.sh`'s `gh` stub advances `headRefOid` between its two cycles on
   purpose. Freeze it and the suite's central assertion, that a resumed pass
   still carries its persona, silently stops being reached.

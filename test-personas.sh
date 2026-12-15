@@ -70,18 +70,27 @@ BIN="$WORK/bin"; mkdir -p "$BIN"
 cat >"$BIN/gh" <<'STUB'
 #!/bin/sh
 printf '%s\n' "$*" >>"$HOME/gh-argv"
+# The supervisor's own "No findings" comment. Its body goes to a file of its
+# own, since it spans lines and gh-argv records one line per call.
+if [ "$1" = "pr" ] && [ "$2" = "comment" ]; then
+  for a in "$@"; do last="$a"; done
+  printf '%s\n' "$last" >>"$HOME/gh-comments"
+  exit 0
+fi
 # Stage two of change detection asks the REST endpoint for inline diff comments.
 # First, so it can never fall through into the `pr view` logic below.
-if [ "$1" = "api" ]; then printf '[]\n'; exit 0; fi
+# STUB_OWN_COMMENT=1 answers with one signed finding posted on aaaaaaa, which is
+# what a container restarted after reviewing that head would find.
+if [ "$1" = "api" ]; then
+  if [ -n "${STUB_OWN_COMMENT:-}" ]; then
+    printf '[{"id":1,"created_at":"2020-01-01T01:00:00Z","body":"x\\n\\n-claudebox (red_team)","original_commit_id":"aaaaaaa"}]\n'
+  else
+    printf '[]\n'
+  fi
+  exit 0
+fi
 if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
   n="$3"
-  # Two different `pr view` calls arrive here now. Stage two asks for comments
-  # and reviews; stage one asks for labels and the head. Dispatch on the --json
-  # field list, which is the last argument of both.
-  for a in "$@"; do last="$a"; done
-  case "$last" in
-    *comments*) printf '{"comments":[],"reviews":[]}\n'; exit 0 ;;
-  esac
   # The change gate reviews a PR only when it moved. Cycle one is a first
   # sighting and always runs; cycle two needs a moved head, or the resumed
   # invocation this whole suite exists to assert would never happen. "Which
@@ -98,6 +107,16 @@ if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
     c=$(cat "$HOME/calls" 2>/dev/null || echo 0)
     if [ "$c" -gt 0 ]; then oid=bbbbbbb; when=2020-01-02T00:00:00Z; fi
   fi
+  # Three different `pr view` calls arrive here now. Stage two asks for
+  # comments and reviews; the supervisor's "No findings" check asks for those
+  # plus the head; stage one asks for labels and the head. Dispatch on the
+  # --json field list, which is the last argument of all three.
+  for a in "$@"; do last="$a"; done
+  case "$last" in
+    *comments*headRefOid*)
+      printf '{"comments":[],"reviews":[],"headRefOid":"%s"}\n' "$oid"; exit 0 ;;
+    *comments*) printf '{"comments":[],"reviews":[]}\n'; exit 0 ;;
+  esac
   meta="\"headRefOid\":\"$oid\",\"updatedAt\":\"$when\""
   case ",${STUB_LABEL_FAIL:-}," in
     *",$n,"*) echo "gh: could not resolve to a PullRequest" >&2; exit 1 ;;
@@ -539,6 +558,11 @@ cycle() {
         [ "$(count_matching "$rest")" = "$n" ] \
           || missing="$missing [expected $n dumps matching $rest, got $(count_matching "$rest")]" ;;
       LOG:*)   grep -qF "${expect#LOG:}" "$OUT" || missing="$missing [log missing: ${expect#LOG:}]" ;;
+      GHCOMMENT:*)
+        grep -qF -- "${expect#GHCOMMENT:}" "$HOME_DIR/gh-comments" 2>/dev/null \
+          || missing="$missing [no posted comment line: ${expect#GHCOMMENT:}]" ;;
+      NOGHCOMMENT)
+        [ -s "$HOME_DIR/gh-comments" ] && missing="$missing [unexpected posted comment: $(tr '\n' ' ' <"$HOME_DIR/gh-comments")]" ;;
       # FILE:/NOFILE: a path under the run's $HOME exists, or does not.
       FILE:*)   [ -e "$HOME_DIR/${expect#FILE:}" ] || missing="$missing [file missing: ${expect#FILE:}]" ;;
       NOFILE:*) [ -e "$HOME_DIR/${expect#NOFILE:}" ] && missing="$missing [file should be gone: ${expect#NOFILE:}]" ;;
@@ -1398,6 +1422,20 @@ cycle "gate: REVIEW_ON_CHANGE=0 reviews the same frozen PR every cycle" \
   -- CALLS:2 \
      ARGV:2:"--resume S1" \
      NOLOG:"Unchanged since their last review"
+
+# --- restart hold and "No findings" ------------------------------------------
+cycle "no findings: a clean round gets the supervisor's comment, signed" \
+  PR_IDS=12 PERSONAS=red_team MAX_CYCLES=1 \
+  -- CALLS:1 \
+     LOG:"PR #12: no findings; posted the supervisor's comment." \
+     GHCOMMENT:"No findings at aaaaaaa." \
+     GHCOMMENT:"-claudebox (Supervisor)"
+
+cycle "restart hold: a PR claudebox already covered is not reviewed again" \
+  PR_IDS=12 PERSONAS=red_team STUB_FREEZE_HEAD=1 STUB_OWN_COMMENT=1 \
+  -- CALLS:0 \
+     LOG:"PR #12: nothing new since claudebox's last comment on aaaaaaa; holding it until a push or a reply." \
+     NOGHCOMMENT
 
 printf '\n%d passed, %d failed' "$PASS" "$FAIL"
 [ "$SKIP" -gt 0 ] && printf ', %d skipped' "$SKIP"
