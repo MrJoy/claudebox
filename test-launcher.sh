@@ -266,6 +266,18 @@ if selected "$L"; then
   expect "$L" 0 -- "PR_ALL=1" "!OLDEST_FIRST" "!ERROR:"
 fi
 
+L="selectors: --no-drafts passes SKIP_DRAFTS"
+if selected "$L"; then
+  launch "$L" 0 -- -- "${RUN[@]}" --all --no-drafts
+  expect "$L" 0 -- "PR_ALL=1" "SKIP_DRAFTS=1" "!ERROR:"
+fi
+
+L="selectors: SKIP_DRAFTS is absent without --no-drafts"
+if selected "$L"; then
+  launch "$L" 0 -- -- "${RUN[@]}" --all
+  expect "$L" 0 -- "PR_ALL=1" "!SKIP_DRAFTS" "!ERROR:"
+fi
+
 L="selectors: --exclude passes PR_EXCLUDE beside a selector"
 if selected "$L"; then
   launch "$L" 0 -- -- "${RUN[@]}" --author MrJoy --exclude 1630,1754,1836,1837

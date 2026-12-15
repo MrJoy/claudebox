@@ -33,6 +33,7 @@ class PRSnapshot:
     mode: str
     head_oid: str
     updated_at: str
+    draft: bool = False
 
 
 def pr_truthy(value) -> bool:
@@ -111,6 +112,20 @@ def excluded_prs(env: Mapping[str, str]) -> FrozenSet[int]:
     return frozenset(parse_pr_ids(env.get("PR_EXCLUDE", ""), "PR_EXCLUDE"))
 
 
+def skips_drafts(env: Mapping[str, str]) -> bool:
+    """True when SKIP_DRAFTS (launcher --no-drafts) leaves draft PRs out."""
+    return pr_truthy(env.get("SKIP_DRAFTS"))
+
+
+def _stage_one_fields(env: Mapping[str, str]) -> str:
+    """The --json list every stage-one gh call asks for.
+
+    isDraft is asked for only when it decides something, so a run without
+    SKIP_DRAFTS sends gh exactly what it sent before the option existed.
+    """
+    return "number,labels,headRefOid,updatedAt" + (",isDraft" if skips_drafts(env) else "")
+
+
 def wants_new(selector: str, env: Mapping[str, str]) -> bool:
     """True when this run only reviews PRs created after startup."""
     return selector == "new" or (
@@ -119,23 +134,32 @@ def wants_new(selector: str, env: Mapping[str, str]) -> bool:
 
 
 def order_snapshots(snapshots: List[PRSnapshot], env: Mapping[str, str]) -> List[PRSnapshot]:
-    """The candidates this run walks, minus PR_EXCLUDE, in walking order.
+    """The candidates this run walks, minus PR_EXCLUDE and drafts, in walking order.
 
     Left alone by default: gh lists newest-created first, and PR_IDS keeps the
     operator's own order. OLDEST_FIRST sorts by PR number ascending. GitHub
     hands out a repo's numbers in creation order, so that is creation order,
     and it needs no extra field that a PR object could arrive without. It is
     never updatedAt, which every claudebox comment moves.
+
+    Under SKIP_DRAFTS a draft is left out, every cycle, and named in the log
+    each time, so a PR that is missing from the reviews says why. Only a PR gh
+    reported as a draft is skipped: a missing isDraft reads as ready.
     """
     excluded = excluded_prs(env)
     kept = [s for s in snapshots if s.number not in excluded]
+    if skips_drafts(env):
+        drafts = [s for s in kept if s.draft]
+        if drafts:
+            log("Skipping draft PRs: " + " ".join(f"#{s.number}" for s in drafts) + ".")
+            kept = [s for s in kept if not s.draft]
     if pr_truthy(env.get("OLDEST_FIRST")):
         return sorted(kept, key=lambda s: s.number)
     return kept
 
 
 def pr_modes(payload: Any, plan_label: str) -> List[PRSnapshot]:
-    """Turn gh --json number,labels,headRefOid,updatedAt output into snapshots.
+    """Turn gh --json number,labels,headRefOid,updatedAt[,isDraft] output into snapshots.
 
     Accepts an array (gh pr list) or a single object (gh pr view). A PR carrying
     plan_label is plan mode; everything else is code mode, so an operator who
@@ -158,6 +182,7 @@ def pr_modes(payload: Any, plan_label: str) -> List[PRSnapshot]:
             mode="plan" if is_plan else "code",
             head_oid=entry.get("headRefOid") or "",
             updated_at=entry.get("updatedAt") or "",
+            draft=entry.get("isDraft") is True,
         ))
     return out
 
@@ -251,7 +276,7 @@ def enumerate_candidate_prs(
                 continue
             argv = [
                 "gh", "pr", "view", str(number), "-R", repo, "--json",
-                "number,labels,headRefOid,updatedAt",
+                _stage_one_fields(env),
             ]
             result = gh_run(argv)
             got = pr_modes(_read_json(result) or [], plan_label)
@@ -267,7 +292,7 @@ def enumerate_candidate_prs(
     if selector == "all":
         argv = base + [
             "--state", "open", "--limit", "100", "--json",
-            "number,labels,headRefOid,updatedAt",
+            _stage_one_fields(env),
         ]
     elif selector in ("assignee", "author"):
         # Deliberately NOT `--assignee`/`--author`: both filters are
@@ -276,7 +301,7 @@ def enumerate_candidate_prs(
         # saw no PRs. List open PRs the non-search way and match the login
         # below. PR_NEW's cutoff is matched below too, off createdAt, for the
         # same reason.
-        fields = "number,labels,headRefOid,updatedAt," + (
+        fields = _stage_one_fields(env) + "," + (
             "assignees" if selector == "assignee" else "author")
         if wants_new(selector, env):
             if not since:
@@ -287,7 +312,7 @@ def enumerate_candidate_prs(
     elif selector == "search":
         argv = base + [
             "--search", env["PR_SEARCH"], "--limit", "100", "--json",
-            "number,labels,headRefOid,updatedAt",
+            _stage_one_fields(env),
         ]
     elif selector == "new":
         # A search arm with a fixed query. main always passes since; an empty
@@ -298,7 +323,7 @@ def enumerate_candidate_prs(
             raise ConfigError("the 'new' selector needs a baseline timestamp.")
         argv = base + [
             "--search", f"is:open created:>{since}", "--limit", "100",
-            "--json", "number,labels,headRefOid,updatedAt",
+            "--json", _stage_one_fields(env),
         ]
     else:
         raise ConfigError(f"unknown PR selector '{selector}'.")

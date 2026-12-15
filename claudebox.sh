@@ -45,6 +45,7 @@ PR_SEARCH=""
 PR_NEW=0
 PR_EXCLUDE=""
 OLDEST_FIRST=0
+SKIP_DRAFTS=0
 PR_SEL_COUNT=0
 PR_SEL_NAMES=""
 
@@ -162,12 +163,14 @@ OPTIONS
                     user's new PRs.
                     Apart from that pairing, provide exactly ONE of
                     --all/--assignee/--author/--prs/--search/--new (here or via
-                    PR_* in the env file). The two options below are not
+                    PR_* in the env file). The three options below are not
                     selectors and combine with any of them.
   --exclude LIST    Never review these PR numbers (comma/space list, e.g.
                     1630,1754), whichever selector found them.
   --oldest-first    Review PRs oldest-created first instead of newest first
                     (sorted by PR number, which GitHub assigns at creation).
+  --no-drafts       Skip PRs in draft status. One marked ready for review
+                    is a candidate again.
   --persona LIST    Review with these adversarial personas only (comma list, or
                     'all'). Default: red_team,adversarial,sme,minimalist,sage.
                     Also available: user, good_friend, helland. One session per PR per persona,
@@ -215,6 +218,7 @@ EXAMPLES
   claudebox run --assignee alice --new                       # alice's PRs opened after startup
   claudebox run --author alice --new                         # PRs alice opened after startup
   claudebox run --all --oldest-first                         # every open PR, oldest first
+  claudebox run --all --no-drafts                            # every open PR not in draft
   claudebox run --author alice --exclude 1630,1754           # alice's PRs but those two
   ./claudebox.sh test --repo ~/src/myrepo                    # one-off foreground run
   ./claudebox.sh logs
@@ -259,6 +263,7 @@ while [ $# -gt 0 ]; do
     --new)         PR_NEW=1 ;;
     --exclude)     PR_EXCLUDE="${2:?--exclude requires a comma/space list of PR numbers}"; shift ;;
     --oldest-first) OLDEST_FIRST=1 ;;
+    --no-drafts)   SKIP_DRAFTS=1 ;;
     --persona)     PERSONAS="${2:?--persona requires a comma-separated list of persona names}"; shift ;;
     --max-concurrent-passes)
                    MAX_CONCURRENT_PASSES="${2:?--max-concurrent-passes requires a non-negative integer}"; shift ;;
@@ -541,6 +546,7 @@ build_run_flags() {
   [ "$PR_NEW" = 1 ]     && RUN_FLAGS+=(-e "PR_NEW=1")
   [ -n "$PR_EXCLUDE" ]  && RUN_FLAGS+=(-e "PR_EXCLUDE=$PR_EXCLUDE")
   [ "$OLDEST_FIRST" = 1 ] && RUN_FLAGS+=(-e "OLDEST_FIRST=1")
+  [ "$SKIP_DRAFTS" = 1 ] && RUN_FLAGS+=(-e "SKIP_DRAFTS=1")
   [ -n "$PERSONAS" ]    && RUN_FLAGS+=(-e "PERSONAS=$PERSONAS")
   [ -n "$MAX_CONCURRENT_PASSES" ] && RUN_FLAGS+=(-e "MAX_CONCURRENT_PASSES=$MAX_CONCURRENT_PASSES")
   true  # keep the function's exit status 0: the last `[ ... ] && ...` above
