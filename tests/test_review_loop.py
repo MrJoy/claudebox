@@ -2847,6 +2847,112 @@ class LaunchHoldTest(unittest.TestCase):
         self.assertEqual(s.attempted, [])
 
 
+class NoFindingsTest(unittest.TestCase):
+    RT = Pair(12, "code", "red_team")
+    SG = Pair(12, "code", "sage")
+    BEFORE = gh.OwnComments(head_oid="abcdef1234", ids=frozenset({"c:1"}))
+
+    def setUp(self):
+        self.lookups = []
+        self.posts = []
+
+    def wire(self, *lookups, post_ok=True):
+        queue = list(lookups)
+
+        def own_comments(pr):
+            self.lookups.append(pr)
+            return queue.pop(0) if queue else None
+
+        def post(pr, head):
+            self.posts.append((pr, head))
+            return post_ok
+        return dict(own_comments=own_comments, post_no_findings=post)
+
+    def cycle(self, s, groups=None):
+        groups = groups or s.build_groups([(12, "code")])
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            outcome = s.run_cycle(groups)
+        return outcome, out.getvalue()
+
+    def test_posts_when_all_succeed_and_nothing_new(self):
+        s = supervisor([ok(), ok("S2")], **self.wire(self.BEFORE, self.BEFORE))
+        _, log = self.cycle(s)
+        self.assertEqual(self.posts, [(12, "abcdef1234")])
+        self.assertIn("PR #12: no findings; posted the supervisor's comment.", log)
+
+    def test_no_post_when_a_persona_posted(self):
+        after = gh.OwnComments("abcdef1234", frozenset({"c:1", "i:9"}))
+        s = supervisor([ok(), ok("S2")], **self.wire(self.BEFORE, after))
+        self.cycle(s)
+        self.assertEqual(self.posts, [])
+        self.assertEqual(self.lookups, [12, 12])
+
+    def test_no_post_on_limit_or_failure(self):
+        for second in (limited(), failed()):
+            with self.subTest(result=second):
+                self.posts.clear()
+                s = supervisor([ok(), second], **self.wire(self.BEFORE, self.BEFORE))
+                self.cycle(s)
+                self.assertEqual(self.posts, [])
+
+    def test_no_post_when_the_pool_refused_a_pair(self):
+        rt = self.RT
+
+        class Refusing(FakeSupervisor):
+            def run_group(inner, group, to_run):
+                return {rt: ok()}
+
+        defaults = dict(
+            personas={"code": ["red_team", "sage"], "plan": ["red_team"]},
+            persona_prompts={("code", "red_team"): "rt", ("code", "sage"): "sg",
+                             ("plan", "red_team"): "rt"},
+            review_prompts={"code": "r", "plan": "p"},
+            followup_prompts={"code": "f", "plan": "q"},
+            model="m", mcp_args=[], cwd=".", max_passes_per_session=0,
+            max_concurrent=1)
+        s = Refusing([], **defaults, **self.wire(self.BEFORE, self.BEFORE))
+        self.cycle(s)
+        self.assertEqual(self.posts, [])
+
+    def test_no_post_when_narrowed_to_owed(self):
+        s = supervisor([ok()], **self.wire(self.BEFORE, self.BEFORE))
+        s.owed = {self.SG}
+        self.cycle(s)
+        self.assertEqual(self.lookups, [])
+        self.assertEqual(self.posts, [])
+
+    def test_failed_lookup_or_post_warns_and_continues(self):
+        cases = [
+            ((None, self.BEFORE), True, "could not read PR #12's comments before"),
+            ((self.BEFORE, None), True, "could not read PR #12's comments after"),
+            ((self.BEFORE, self.BEFORE), False, "could not post the supervisor's"),
+        ]
+        for lookups, post_ok, warning in cases:
+            with self.subTest(warning=warning):
+                s = supervisor([ok(), ok("S2")], **self.wire(*lookups, post_ok=post_ok))
+                outcome, log = self.cycle(s)
+                self.assertEqual(outcome, review_loop.CYCLE_OK)
+                self.assertIn("WARN: " + warning, log)
+                self.assertNotIn("posted the supervisor's comment", log)
+
+    def test_capped_pairs_do_not_block_the_post(self):
+        s = supervisor(
+            [ok()],
+            personas={"code": ["red_team"], "plan": ["red_team", "sage"]},
+            persona_prompts={("code", "red_team"): "rt", ("plan", "red_team"): "rt",
+                             ("plan", "sage"): "sg"},
+            plan_max_rounds=1,
+            **self.wire(self.BEFORE, self.BEFORE))
+        s.rounds[Pair(12, "plan", "sage")] = 1
+        self.cycle(s, s.build_groups([(12, "plan")]))
+        self.assertEqual(self.posts, [(12, "abcdef1234")])
+
+    def test_without_the_callables_nothing_is_looked_up(self):
+        s = supervisor([ok(), ok("S2")])
+        _, log = self.cycle(s)
+        self.assertNotIn("no findings", log)
+
+
 class AbandonBackoffTest(unittest.TestCase):
     """A cycle abandoned to repeated failures waits like a limited one.
 
