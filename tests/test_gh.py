@@ -750,5 +750,105 @@ class PRSignalTest(unittest.TestCase):
         self.assertIsNone(gh.pr_signal(self.SNAP, self.ENV, run=run))
 
 
+    def test_own_head_from_inline_original_commit(self):
+        view = json.dumps({"comments": [], "reviews": []})
+        inline = json.dumps([
+            {"id": 7, "created_at": "2026-08-31T13:00:00Z",
+             "body": "blocking: x\n\n-claudebox (sage)",
+             "original_commit_id": "c1", "commit_id": "c2"},
+        ])
+        got = gh.pr_signal(self.SNAP, self.ENV,
+                           run=runner(Result(0, view), Result(0, inline)))
+        self.assertEqual(got.own_head, "c1")
+        self.assertEqual(got.newest_own, "2026-08-31T13:00:00Z")
+
+    def test_own_head_from_supervisor_comment(self):
+        view = json.dumps({"comments": [
+            {"id": "IC_1", "createdAt": "2026-08-31T13:00:00Z",
+             "body": signals.no_findings_body("abcdef1234")}], "reviews": []})
+        got = gh.pr_signal(self.SNAP, self.ENV,
+                           run=runner(Result(0, view), Result(0, "[]")))
+        self.assertEqual(got.own_head, "abcdef1")
+
+    def test_own_head_from_a_signed_review(self):
+        view = json.dumps({"comments": [], "reviews": [
+            {"id": "PRR_1", "submittedAt": "2026-08-31T13:00:00Z",
+             "body": "x -claudebox (sage)", "state": "COMMENTED",
+             "commit": {"oid": "r1"}}]})
+        got = gh.pr_signal(self.SNAP, self.ENV,
+                           run=runner(Result(0, view), Result(0, "[]")))
+        self.assertEqual(got.own_head, "r1")
+
+    def test_thread_reply_on_old_commit_is_the_own_head(self):
+        view = json.dumps({"comments": [], "reviews": []})
+        inline = json.dumps([
+            {"id": 9, "created_at": "2026-08-31T14:00:00Z",
+             "body": "Fair point.\n\n-claudebox (sage)", "original_commit_id": "old"},
+            {"id": 8, "created_at": "2026-08-31T13:00:00Z",
+             "body": "x -claudebox (sage)", "original_commit_id": "new"},
+        ])
+        got = gh.pr_signal(self.SNAP, self.ENV,
+                           run=runner(Result(0, view), Result(0, inline)))
+        self.assertEqual(got.own_head, "old")
+
+    def test_own_ids_cover_marked_comments_only(self):
+        view = json.dumps({
+            "comments": [
+                {"id": "IC_1", "createdAt": "t", "body": "a -claudebox (sage)"},
+                {"id": "IC_2", "createdAt": "t", "body": "human"}],
+            "reviews": [
+                {"id": "PRR_1", "submittedAt": "t", "body": "b -claudebox (sage)",
+                 "state": "COMMENTED"},
+                {"id": "PRR_2", "submittedAt": "t", "body": "human",
+                 "state": "COMMENTED"}],
+        })
+        inline = json.dumps([
+            {"id": 7, "created_at": "t", "body": "c -claudebox (sage)"},
+            {"id": 8, "created_at": "t", "body": "human"}])
+        got = gh.pr_signal(self.SNAP, self.ENV,
+                           run=runner(Result(0, view), Result(0, inline)))
+        self.assertEqual(got.own_ids, frozenset({"c:IC_1", "r:PRR_1", "i:7"}))
+
+
+class OwnCommentsTest(unittest.TestCase):
+    ENV = {"GITHUB_REPOSITORY": "o/r"}
+
+    def test_own_comments_reads_head_and_ids(self):
+        view = json.dumps({
+            "headRefOid": "abcdef1234",
+            "comments": [{"id": "IC_1", "createdAt": "t",
+                          "body": "a -claudebox (sage)"}],
+            "reviews": []})
+        inline = json.dumps([{"id": 7, "created_at": "t", "body": "b -claudebox (sage)"}])
+        run = runner(Result(0, view), Result(0, inline))
+        got = gh.own_comments(12, self.ENV, run=run)
+        self.assertEqual(run.calls[0][-1], "comments,reviews,headRefOid")
+        self.assertEqual(got, gh.OwnComments(
+            head_oid="abcdef1234", ids=frozenset({"c:IC_1", "i:7"})))
+
+    def test_own_comments_none_on_failure_or_missing_head(self):
+        view = json.dumps({"comments": [], "reviews": []})
+        self.assertIsNone(gh.own_comments(
+            12, self.ENV, run=runner(Result(0, view), Result(0, "[]"))))
+        self.assertIsNone(gh.own_comments(
+            12, self.ENV, run=runner(Result(1, "", "boom"), Result(0, "[]"))))
+        good = json.dumps({"headRefOid": "abc", "comments": [], "reviews": []})
+        self.assertIsNone(gh.own_comments(
+            12, self.ENV, run=runner(Result(0, good), Result(1, "", "boom"))))
+
+    def test_post_no_findings_argv(self):
+        run = runner(Result(0, ""))
+        self.assertTrue(gh.post_no_findings(12, "abcdef1234", self.ENV, run=run))
+        self.assertEqual(run.calls[0], [
+            "gh", "pr", "comment", "12", "-R", "o/r",
+            "--body", signals.no_findings_body("abcdef1234")])
+        self.assertFalse(gh.post_no_findings(
+            12, "abcdef1234", self.ENV, run=runner(Result(1, "", "nope"))))
+
+        def boom(argv, **kwargs):
+            raise OSError("no such file")
+        self.assertFalse(gh.post_no_findings(12, "abcdef1234", self.ENV, run=boom))
+
+
 if __name__ == "__main__":
     unittest.main()

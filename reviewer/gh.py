@@ -339,20 +339,14 @@ def _is_inline_wrapper(review: Mapping[str, Any]) -> bool:
     return review.get("state") == "COMMENTED" and not (review.get("body") or "").strip()
 
 
-def pr_signal(snapshot: PRSnapshot, env: Mapping[str, str],
-              run: Callable[..., Any] = subprocess.run):
-    """This PR's fingerprint, or None when GitHub could not be read.
+def _fetch_activity(number: int, env: Mapping[str, str],
+                    run: Callable[..., Any], extra_fields: str = ""):
+    """(view, inline) for one PR, or None when either call fails.
 
-    Two calls, made only for a PR whose updatedAt moved. `gh pr view` carries
-    conversation comments and review submissions; inline diff comments are not
-    in the reviews field, so they come from the REST endpoint. Neither asks for
-    statusCheckRollup, which the privilege-minimized token cannot fetch.
-
-    None is the fail-open value and the caller reviews the PR on it. That is
-    the opposite of the ids selector's mode lookup, which skips on failure --
-    there a wrong mode posts comments that cannot be taken back, and here the
-    mode is already known from stage one, so the worst case is one redundant
-    pass.
+    `gh pr view` carries conversation comments and review submissions; inline
+    diff comments are not in the reviews field, so they come from the REST
+    endpoint. Neither asks for statusCheckRollup, which the
+    privilege-minimized token cannot fetch.
     """
     repo = env["GITHUB_REPOSITORY"]
 
@@ -363,8 +357,8 @@ def pr_signal(snapshot: PRSnapshot, env: Mapping[str, str],
             return subprocess.CompletedProcess(argv, 1, "", f"could not run gh: {exc}")
 
     view = _read_json(gh_run([
-        "gh", "pr", "view", str(snapshot.number), "-R", repo,
-        "--json", "comments,reviews",
+        "gh", "pr", "view", str(number), "-R", repo,
+        "--json", "comments,reviews" + extra_fields,
     ]))
     if not isinstance(view, dict):
         return None
@@ -378,28 +372,115 @@ def pr_signal(snapshot: PRSnapshot, env: Mapping[str, str],
     # to an empty candidate list and a reviewer that reviews nothing at all.
     # The page is 100 because personas post their findings inline now, so
     # claudebox's own comments fill this window: a round of five personas
-    # answering a human reply must not push that reply off the page.
+    # answering a human reply must not push that reply off the page. A comment
+    # claudebox posts during a group is among the newest, so the "No findings"
+    # check, which compares id sets, always sees it.
     inline = _read_json(gh_run([
         "gh", "api",
-        f"repos/{repo}/pulls/{snapshot.number}/comments"
+        f"repos/{repo}/pulls/{number}/comments"
         "?sort=created&direction=desc&per_page=100",
     ]))
     if not isinstance(inline, list):
         return None
+    return view, inline
 
-    entries = []
+
+def _entries(view: Mapping[str, Any], inline: List[Any]):
+    """Every comment as (id, timestamp, body, commit).
+
+    The commit is the one a comment records: an inline comment's
+    original_commit_id (the commit it was posted on, where commit_id follows
+    the line to later commits), a review's commit, and for a conversation
+    comment only the head a supervisor "No findings" names. Ids carry a prefix
+    per kind, since the three kinds number independently.
+    """
+    out = []
     for c in view.get("comments") or []:
         if isinstance(c, dict):
-            entries.append((c.get("createdAt"), c.get("body")))
+            out.append((f"c:{c.get('id')}", c.get("createdAt"), c.get("body"),
+                        signals.no_findings_head(c.get("body"))))
     for r in view.get("reviews") or []:
         if isinstance(r, dict) and not _is_inline_wrapper(r):
-            entries.append((r.get("submittedAt"), r.get("body")))
+            commit = r.get("commit")
+            out.append((f"r:{r.get('id')}", r.get("submittedAt"), r.get("body"),
+                        commit.get("oid") if isinstance(commit, dict) else None))
     for c in inline:
         if isinstance(c, dict):
-            entries.append((c.get("created_at"), c.get("body")))
+            out.append((f"i:{c.get('id')}", c.get("created_at"), c.get("body"),
+                        c.get("original_commit_id") or c.get("commit_id")))
+    return out
 
+
+def _own_ids(entries) -> FrozenSet[str]:
+    return frozenset(i for i, _stamp, body, _sha in entries if signals.is_own(body))
+
+
+def pr_signal(snapshot: PRSnapshot, env: Mapping[str, str],
+              run: Callable[..., Any] = subprocess.run):
+    """This PR's fingerprint, or None when GitHub could not be read.
+
+    Two calls, made only for a PR whose updatedAt moved (see _fetch_activity).
+
+    None is the fail-open value and the caller reviews the PR on it. That is
+    the opposite of the ids selector's mode lookup, which skips on failure --
+    there a wrong mode posts comments that cannot be taken back, and here the
+    mode is already known from stage one, so the worst case is one redundant
+    pass.
+    """
+    fetched = _fetch_activity(snapshot.number, env, run)
+    if fetched is None:
+        return None
+    entries = _entries(*fetched)
+    own_stamp, own_head = signals.newest_own(
+        (stamp, body, sha) for _i, stamp, body, sha in entries)
     return signals.Signal(
         head_oid=snapshot.head_oid,
         mode=snapshot.mode,
-        newest_human=signals.newest_unsigned(entries),
+        newest_human=signals.newest_unsigned(
+            (stamp, body) for _i, stamp, body, _sha in entries),
+        newest_own=own_stamp,
+        own_head=own_head,
+        own_ids=_own_ids(entries),
     )
+
+
+@dataclass(frozen=True)
+class OwnComments:
+    """A PR's head and claudebox's own comments on it, at one moment."""
+
+    head_oid: str
+    ids: FrozenSet[str]
+
+
+def own_comments(number: int, env: Mapping[str, str],
+                 run: Callable[..., Any] = subprocess.run):
+    """OwnComments for this PR, or None when GitHub could not be read.
+
+    The supervisor takes one before a group and one after it: a new id in the
+    second means a persona posted. None never reads as "nothing posted"; the
+    caller posts nothing on it.
+    """
+    fetched = _fetch_activity(number, env, run, ",headRefOid")
+    if fetched is None:
+        return None
+    head = fetched[0].get("headRefOid")
+    if not isinstance(head, str) or not head:
+        return None
+    return OwnComments(head_oid=head, ids=_own_ids(_entries(*fetched)))
+
+
+def post_no_findings(number: int, head_oid: str, env: Mapping[str, str],
+                     run: Callable[..., Any] = subprocess.run) -> bool:
+    """Post the supervisor's "No findings" comment. True when gh accepted it."""
+    argv = ["gh", "pr", "comment", str(number), "-R", env["GITHUB_REPOSITORY"],
+            "--body", signals.no_findings_body(head_oid)]
+    try:
+        result = run(argv, capture_output=True, text=True, check=False)
+    except OSError as exc:
+        log(f"WARN: could not run gh to post on PR #{number}: {exc}")
+        return False
+    if result.returncode != 0:
+        for line in _stderr_tail(result):
+            log(line)
+        return False
+    return True
