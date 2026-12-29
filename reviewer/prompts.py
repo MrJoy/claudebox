@@ -5,7 +5,8 @@ appended to them. Two rules govern the whole module and neither is cosmetic:
 
   * A stanza is appended to the DEFAULTS ONLY. An operator who supplies
     REVIEW_PROMPT gets exactly that prompt, unedited. WORKTREE_STANZA is the
-    single exception, for the reason written above it.
+    single exception here, for the reason written above it. Under Codex the
+    supervisor adds the round line as well (Supervisor._run_one).
   * A SUFFIX is appended to whichever prompt is in effect, default or override.
 
 The bare names (REVIEW_PROMPT, FOLLOWUP_PROMPT) mean code mode, so tuning the
@@ -99,9 +100,10 @@ WORKTREE_STANZA = (
 # pair, whatever session it ran in, so it survives rotation and failure. The
 # rungs are constants rather than an env var: an operator who wants a different
 # ladder overrides the prompts and writes their own. The line goes in the
-# SYSTEM prompt beside the persona, for the same two reasons the persona does:
-# it must be re-passed on --resume, and it must reach an operator override
-# without editing it. Plan mode has its own ladder, below the code one.
+# SYSTEM prompt beside the persona, so it reaches an operator override without
+# editing it. Codex is the exception: a resumed session keeps its first
+# instructions, so there the line ends the task prompt (Supervisor._run_one).
+# Plan mode has its own ladder, below the code one.
 _ROUND_DELTA = (
     "Read closely only the commits since your last review: find your own most "
     "recent comment on this pull request, the newest one signed with your label, "
@@ -195,7 +197,7 @@ _OID = re.compile(r"[0-9a-f]{7,40}")
 
 
 def round_stanza(mode: str, round: int, since: str = "") -> str:
-    """The round line for the system prompt.
+    """The round line, for the system prompt or the end of a Codex prompt.
 
     `since` is the commit this pair last reviewed, given only when its session
     is new. Anything that is not a commit id is ignored.

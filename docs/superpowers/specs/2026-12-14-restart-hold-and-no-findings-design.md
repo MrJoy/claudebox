@@ -51,7 +51,9 @@ findings. Two changes stop it.
   itself: its round began with every earlier reply already posted.
   Anything else reviews the PR, which is today's behavior. So a missing or
   ambiguous record costs one review. A failed lookup (degraded fingerprint)
-  never holds. The record is whatever carries the `-claudebox` marker, which
+  never holds. Since 2026-12-29 the first one doesn't decide anything either:
+  the PR is left for the next poll up to three times, and only a lookup that
+  still fails after that reviews it. The record is whatever carries the `-claudebox` marker, which
   anyone can write: a forged or prose mention can hold a PR until its next
   push or unsigned comment. Accepted on PR #29, since claudebox is not run
   against untrusted commenters.

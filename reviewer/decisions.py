@@ -17,6 +17,13 @@ import signals as signals_mod
 from common import Pair, log
 from state import StateStore
 
+# How many more polls a PR's first comment lookup gets when it fails, before the
+# PR is reviewed without one. The restart hold is asked only at first sight, so
+# giving up costs a full round on a PR claudebox may already have covered. A
+# constant and small: it rides out a dropped connection, and an outage longer
+# than this must not stop reviews.
+FIRST_LOOKUP_RETRIES = 3
+
 
 @dataclass(frozen=True)
 class Group:
@@ -85,10 +92,20 @@ class Decider:
     def system_prompt_for(self, pair: Pair) -> str:
         """Persona, then the round line. Composed per pass, since the round moves.
 
-        This is the whole --append-system-prompt value. The task prompt is
-        not touched, which keeps the verbatim-operator-prompt guarantee.
+        This is the whole --append-system-prompt value, and dsh's
+        personaSuffix. The task prompt is not touched, which keeps the
+        verbatim-operator-prompt guarantee. Codex cannot take new instructions
+        on a resume, so it gets the two apart: persona_prompt_for and
+        round_line_for.
         """
-        base = self.persona_prompts[(pair.mode, pair.persona)]
+        return f"{self.persona_prompt_for(pair)}\n{self.round_line_for(pair)}"
+
+    def persona_prompt_for(self, pair: Pair) -> str:
+        """The persona alone, which is the same on every pass of a pair."""
+        return self.persona_prompts[(pair.mode, pair.persona)]
+
+    def round_line_for(self, pair: Pair) -> str:
+        """What this round of the pair is for. Read it before the pass runs."""
         # A pair past round 1 with no session has lost its memory of the PR:
         # an idle rotation, MAX_PASSES_PER_SESSION, or a failed pass. Tell it
         # where it got to. Its own comments cannot say, because a persona that
@@ -97,8 +114,7 @@ class Decider:
         if self.state.sessions.get(pair) is None:
             last = self.state.reviewed.get(pair)
             since = last.head_oid if last is not None else ""
-        line = prompts_mod.round_stanza(pair.mode, self.round_for(pair), since)
-        return f"{base}\n{line}"
+        return prompts_mod.round_stanza(pair.mode, self.round_for(pair), since)
 
     def pairs_to_run(
         self, group: Group, signal: Optional["signals_mod.Signal"] = None
@@ -245,6 +261,30 @@ class Decider:
             del state.held[pr]
             return f"PR #{pr}: activity since the restart hold; reviewing it."
         return None
+
+    def defer_first_lookup(self, pr: int) -> Tuple[bool, Optional[str]]:
+        """Whether to leave a PR whose comment lookup just failed for the next
+        poll, and a line for the log.
+
+        Only a PR the restart hold has not been asked about yet, and only
+        FIRST_LOOKUP_RETRIES times. A deferred PR is not marked seen, so the
+        lookup that finally works is still its first sighting. It has never run
+        either: nothing owes it, no cut stopped in it, and leaving it out of
+        the cycle loses no record.
+        """
+        state = self.state
+        if pr in state.seen:
+            return False, None
+        failures = state.failed_first_lookups.get(pr, 0) + 1
+        state.failed_first_lookups[pr] = failures
+        if failures <= FIRST_LOOKUP_RETRIES:
+            return True, (
+                f"WARN: could not read PR #{pr}'s comments to see whether "
+                "claudebox already covered it; leaving it for the next poll "
+                f"(retry {failures} of {FIRST_LOOKUP_RETRIES}).")
+        return False, (
+            f"WARN: could not read PR #{pr}'s comments on {failures} polls; "
+            "reviewing it without knowing whether claudebox already covered it.")
 
     def capped(self, pair: Pair) -> bool:
         """True when a plan pair has completed PLAN_MAX_ROUNDS rounds.

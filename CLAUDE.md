@@ -43,7 +43,7 @@ There is no linter. Syntax-check the shell without Docker via `bash -n entrypoin
 
 `test-providers.sh` covers the "Backend selection" block and the model-tier pinning after it — the part of the entrypoint with the most branches and the least visible failure mode (a mis-wired credential var shows up as a per-request 401, not a startup error). It needs no Docker, network, or credentials: it stubs `gh`/`git`/`claude`/`sleep` onto `PATH`, runs the entrypoint under `env -i` with `ALLOW_UNHARDENED=1`, and asserts either the startup error it refused with (`refuses`) or the exact environment it handed `claude` (`wires`, where `<unset>` asserts absence — which is what distinguishes the blank-vs-unset credential handling that several arms depend on). Two mechanics worth knowing before editing it: the run is bounded by `MAX_CYCLES=1` in the baseline, since the interval is now a `time.sleep()` inside Python that no `PATH` stub can reach, and the suite needs bash 4+ for `declare -A` (it hunts for one, since macOS `/bin/bash` is 3.2 and can't run the entrypoint at all).
 
-`test-personas.sh` uses the same stubbing technique, with two deliberate differences: it captures one dump per `claude` invocation, because one cycle now runs one invocation per (PR, persona) pair instead of exactly one, and its baseline asks for `MAX_CYCLES=2`, so the loop runs **two** cycles. A single cycle produces no resumed invocation, and the resumed invocation is where the persona design's most important property lives: `--append-system-prompt` does not survive `--resume`, so the assertion that matters is that a resumed pass still carries its persona.
+`test-personas.sh` uses the same stubbing technique, with two deliberate differences: it captures one dump per `claude` invocation, because one cycle now runs one invocation per (PR, persona) pair instead of exactly one, and its baseline asks for `MAX_CYCLES=2`, so the loop runs **two** cycles. A single cycle produces no resumed invocation, and the resumed invocation is where the persona design's most important property lives: a resumed pass has only the system text it is given again, so the assertion that matters is that it still carries its persona and its own round.
 
 It does NOT prove a provider accepts what gets wired — only that the wiring is what we intended. Validate a new provider live with `claudebox.sh test` before trusting it unattended. `claudebox.sh` runs on the **host**, where macOS ships **bash 3.2** — so keep it 3.2-safe (e.g. expand possibly-empty arrays as `${arr[@]+"${arr[@]}"}`, not `"${arr[@]}"`, which trips `set -u`). `entrypoint.sh` runs inside the image (modern bash).
 
@@ -67,7 +67,7 @@ The design is built entirely around one constraint: **the loop runs unattended i
 
 - **A cycle** is `check_litellm` → `git fetch` → enumerate candidate PRs, each tagged with its review mode → the change gate, which drops what hasn't moved and defers what moved too recently → walk the remaining PRs one at a time, running each PR's personas together behind a barrier → poll again. The supervisor controls cadence, PR selection, review mode, persona order, and crash-recovery; Claude reviews the one PR it's handed, as the one persona it's handed. `MAX_CYCLES` bounds how many cycles run before the process exits: unset or `0` means forever, which is what an unattended container wants, and it is how both bash suites terminate deterministically. `claudebox.sh` passes it to nothing, so a foreground `claudebox.sh test` still loops until interrupted unless the operator's env file carries `MAX_CYCLES=1`. See `.env.example` for what an unparsable value does. The sleep at the end is a poll interval now, not a review interval: see "Change-driven re-review" below for what makes that distinction hold.
 
-- **One Claude session per (PR, mode, persona) triple.** The supervisor enumerates candidate PRs from exactly one selector (`PR_ALL`/`PR_ASSIGNEE`/`PR_AUTHOR`/`PR_IDS`/`PR_SEARCH`/`PR_NEW`; zero or multiple is a hard error, except that `PR_NEW` narrows `PR_ASSIGNEE` or `PR_AUTHOR` rather than counting as a second selector) and reviews each PR with each persona enabled for that PR's mode in its own session, held in `Supervisor.sessions`, an in-memory dict keyed by `Pair`. A pair's first review starts a new `claude -p` session (recovering its `session_id` from the `stream-json` output); later cycles `--resume` that pair's id so that persona won't re-raise findings on that PR. Prompts are `{{PR}}`-templated and per-mode, built once at startup by `prompts.build` and held in `Supervisor.review_prompts`/`followup_prompts`, keyed by mode (code mode uses `REVIEW_PROMPT` on start and `FOLLOWUP_PROMPT` on resume; plan mode uses `PLAN_REVIEW_PROMPT` and `PLAN_FOLLOWUP_PROMPT`; what follows describes the code pair, and "Review modes and personas" below covers the plan pair). Both defaults carry `GH_STANZA`, spelling out what the privilege-minimized token can actually do: `gh pr view` must be given an explicit `--json` field list, and `gh pr checks` cannot be used at all. Both otherwise need a permission no fine-grained PAT can be granted — a bare `gh pr view` implicitly fetches `statusCheckRollup` — and the resulting failure reads like a misconfigured token, so a session that hits it tends to start guessing at the diff instead of reading it. The stanza is repeated in the followup rather than left to the session's own history, because a long-resumed session's earliest turns are the first thing a context summary drops. Like the Linear stanza it applies to the **defaults only**, so an operator override reaches Claude verbatim — except for `WORKTREE_STANZA`, the one stanza that goes onto an override too, and only when that mode's personas actually run concurrently (see "Personas in parallel"). The defaults name no review topics. They tell the persona to review from the angle its system prompt sets out, and only from that angle, and each tree's `_shared.md` gives the test a persona applies before posting: would its own instructions have sent it looking for this finding? Until 2026-10-20 the code default listed test quality, security, correctness and architecture and carried a test-mutation procedure. A checklist in the user turn outweighs an angle in the system prompt, so every persona reviewed all four: meacjis/MEA#1512 drew eleven comments carrying three findings, one of them posted by five personas. The test procedure (for each test the PR adds, mentally revert the lines it depends on and raise a finding if it would still pass, plus the neighbouring mutations and the as-implemented smells) is now code-mode Adversarial's, in `personas/code/adversarial.md`. It still exists because a real review missed a PR whose tests passed identically with the change reverted. In the system prompt it reaches resumed passes, where tests added in answer to earlier findings land, and operator overrides. `tests/fixtures/` pins all four assembled prompts byte-for-byte, which is what would catch an edit that changed one of them by accident. A failed pass drops that pair's session id, so its next cycle starts fresh (and may re-comment once — accepted noise). `MAX_PASSES_PER_SESSION` optionally rotates a pair's session to bound context growth (per pair). The map is in-memory, so a container restart may re-review each PR once per persona.
+- **One Claude session per (PR, mode, persona) triple.** The supervisor enumerates candidate PRs from exactly one selector (`PR_ALL`/`PR_ASSIGNEE`/`PR_AUTHOR`/`PR_IDS`/`PR_SEARCH`/`PR_NEW`; zero or multiple is a hard error, except that `PR_NEW` narrows `PR_ASSIGNEE` or `PR_AUTHOR` rather than counting as a second selector) and reviews each PR with each persona enabled for that PR's mode in its own session, held in `Supervisor.sessions`, an in-memory dict keyed by `Pair`. A pair's first review starts a new `claude -p` session (recovering its `session_id` from the `stream-json` output); later cycles `--resume` that pair's id so that persona won't re-raise findings on that PR. Prompts are `{{PR}}`-templated and per-mode, built once at startup by `prompts.build` and held in `Supervisor.review_prompts`/`followup_prompts`, keyed by mode (code mode uses `REVIEW_PROMPT` on start and `FOLLOWUP_PROMPT` on resume; plan mode uses `PLAN_REVIEW_PROMPT` and `PLAN_FOLLOWUP_PROMPT`; what follows describes the code pair, and "Review modes and personas" below covers the plan pair). Both defaults carry `GH_STANZA`, spelling out what the privilege-minimized token can actually do: `gh pr view` must be given an explicit `--json` field list, and `gh pr checks` cannot be used at all. Both otherwise need a permission no fine-grained PAT can be granted — a bare `gh pr view` implicitly fetches `statusCheckRollup` — and the resulting failure reads like a misconfigured token, so a session that hits it tends to start guessing at the diff instead of reading it. The stanza is repeated in the followup rather than left to the session's own history, because a long-resumed session's earliest turns are the first thing a context summary drops. Like the Linear stanza it applies to the **defaults only**, so an operator override reaches Claude verbatim — except for `WORKTREE_STANZA`, the one stanza that goes onto an override too, and only when that mode's personas actually run concurrently (see "Personas in parallel"), and under Codex the round line. The defaults name no review topics. They tell the persona to review from the angle its system prompt sets out, and only from that angle, and each tree's `_shared.md` gives the test a persona applies before posting: would its own instructions have sent it looking for this finding? Until 2026-10-20 the code default listed test quality, security, correctness and architecture and carried a test-mutation procedure. A checklist in the user turn outweighs an angle in the system prompt, so every persona reviewed all four: meacjis/MEA#1512 drew eleven comments carrying three findings, one of them posted by five personas. The test procedure (for each test the PR adds, mentally revert the lines it depends on and raise a finding if it would still pass, plus the neighbouring mutations and the as-implemented smells) is now code-mode Adversarial's, in `personas/code/adversarial.md`. It still exists because a real review missed a PR whose tests passed identically with the change reverted. In the system prompt it reaches resumed passes, where tests added in answer to earlier findings land, and operator overrides. `tests/fixtures/` pins all four assembled prompts byte-for-byte, which is what would catch an edit that changed one of them by accident. A failed pass drops that pair's session id, so its next cycle starts fresh (and may re-comment once — accepted noise). `MAX_PASSES_PER_SESSION` optionally rotates a pair's session to bound context growth (per pair). The map is in-memory, so a container restart may re-review each PR once per persona.
 
   Why not Claude Code's `/loop`? `/loop` needs a live interactive session; headless `-p` exits after each response. This loop plus `--resume` gives the same continuous, context-retaining behavior while staying headless and crash-safe.
 
@@ -101,7 +101,7 @@ Plan mode has no test procedure, since there is no implementation to mutate: pla
 
 **Session resumption is load-bearing for plan mode**, not incidental to it. A plan PR does not sit still once claudebox comments on it. Feedback on a plan produces a revised plan pushed to the same branch, which is precisely the shape the existing loop is built for: `--resume` means a persona reads revision two in the context of what it already said about revision one, and the plan followup tells it to raise only what it has not already raised and to say nothing further about a point the revision settles.
 
-`--append-system-prompt` carries the persona, and it is re-passed on **every** invocation. That is not defensive: measured 2026-08-21, the flag does not survive `--resume`. It also means the persona never touches the task prompt, so an operator-supplied prompt reaches Claude verbatim apart from `WORKTREE_STANZA` under concurrency — the single exception, documented at "Personas in parallel", and the reason it is an exception is that the operator whose prompt is being appended to is not the one who pays for a persona writing to the shared clone.
+`--append-system-prompt` carries the persona, and it is re-passed on **every** invocation, with `--system-prompt-snapshot off` beside it. Re-passing alone is not enough. Claude Code records the system prompt on a session's first request and sends that record on every resume, whatever the resume passes, so every round after the first went out with round 1's line (measured 2026-12-29 on 2.1.358 against a fake API). With the snapshot off, a resume uses exactly what it is given, so leaving the persona off one would drop it. It also means the persona never touches the task prompt, so an operator-supplied prompt reaches Claude verbatim apart from `WORKTREE_STANZA` under concurrency — the single exception under Claude and dsh (Codex has a second, the round line; see "Codex as the agent"), documented at "Personas in parallel", and the reason it is an exception is that the operator whose prompt is being appended to is not the one who pays for a persona writing to the shared clone.
 
 Personas are blind to each other on purpose, in both modes. `_shared.md` tells them explicitly not to defer to another persona's comments, which is the opposite of what a noise-reduction instinct would write: advocate runs its personas in parallel and blind, and that blindness is what makes seven perspectives worth more than one. Reconciliation belongs to a separate pass (phase 2), not inside a persona.
 
@@ -129,9 +129,9 @@ A pair the pool refuses is neither a success nor a failure. `ThreadPoolExecutor.
 
 A code-mode finding has a price the persona pays before it posts, and the
 price lives in `personas/code/_shared.md` rather than in a task-prompt
-stanza. The contract rides in `--append-system-prompt` on every pass, so it
-reaches an operator who overrode `REVIEW_PROMPT` and survives `--resume`,
-which a stanza on the defaults would do neither of. Four rules: demonstrate
+stanza. The contract rides in the system prompt on every pass, so it
+reaches an operator who overrode `REVIEW_PROMPT` and is there on a resumed
+pass, which a stanza on the defaults would do neither of. Four rules: demonstrate
 the defect against this diff, try to refute it and say what was tried, tag
 the comment `blocking`/`should-fix`/`nit` with nits never posted, and a
 named list of non-findings (defences against callers or changes that do
@@ -158,7 +158,8 @@ the revision after each struck again.
 `Supervisor.rounds` counts completed passes per pair, whatever session
 they ran in, and `prompts.round_stanza(mode, round)` turns it into a line
 `Supervisor.system_prompt_for` appends after the persona on every
-invocation. Round 1 is the whole PR at a `should-fix` floor, round 2 is
+invocation. Codex is the exception: it gets the line at the end of the task
+prompt (see "Codex as the agent"). Round 1 is the whole PR at a `should-fix` floor, round 2 is
 the commits since the persona's last review at the same floor, round 3
 and later are `blocking` only with the PR presumed sound. "Since your last
 review" is a procedure the persona runs from its own signed comments and
@@ -412,6 +413,19 @@ because nothing on GitHub records them against claudebox's comments: a
 branch, even with that base merged in. All wait for the next push or reply. It needs the gate: with `REVIEW_ON_CHANGE=0`
 there is no fingerprint and nothing holds.
 
+**A failed first lookup is retried before it costs the hold.** The hold is
+asked once per PR, and a failed lookup can't answer it, so one dropped
+connection at startup used to buy a full review of a covered PR (seen live
+2026-12-29). `Decider.defer_first_lookup` now leaves a PR that isn't in
+`state.seen` for the next poll, up to `FIRST_LOOKUP_RETRIES` (3) times, and
+`main` takes it out of the cycle the way it does a settling PR. It isn't marked
+seen, so the lookup that works is still its first sighting. `Tracker.forget`
+drops the cached failure, or the next poll would never ask GitHub.
+`state.failed_first_lookups` counts per PR rather than per `updatedAt`, so a PR
+that keeps moving through an outage still runs out of retries and gets its
+review. A PR first seen after launch gets the same retries. One with an empty
+`updatedAt` does not and is reviewed at once, as before.
+
 **`owed` runs ahead of the gate.** `pairs_to_run` checks what a group owes
 before it asks `signals_by_pr` anything, so a pair a limit or a failure cut
 short always runs again regardless of whether its PR's fingerprint moved — a
@@ -431,18 +445,20 @@ again. A limited pair, an unstarted pair, and a gate-narrowed pair all land
 back on the right side of that check without `owed` needing to have
 remembered them.
 
-**A stage-two failure fails open once per `updatedAt` change**, and the WARN
+**A stage-two failure fails open once per `updatedAt` change**, once the
+retries a PR's first lookup gets have run out (above), and the WARN
 says which PR it named and, when the snapshot's `updatedAt` is non-empty,
 that it is gated on `updatedAt` rather than reviewed unconditionally — the
 wording varies by whether there is an `updatedAt` to key on, not by which
-poll this is. The first poll after a
-failure is reviewed in full, unlike the `ids` selector's mode
+poll this is. A PR this process has already looked up is reviewed in full on
+the poll that fails, unlike the `ids` selector's mode
 lookup, which skips on failure because a wrong-mode review posts comments
 nobody can take back — here the mode is already known from stage one, so the
 worst a redundant pass costs is noise. `Tracker` still records the failed
 lookup against that `updatedAt` (`self._cache[number] = None`), which bounds
-the API cost of a persistent `gh` outage to one request per `updatedAt`
-change. The review cost is bounded the same way, not just the lookup: `main`
+the API cost of a persistent `gh` outage to one lookup per `updatedAt`
+change, plus `FIRST_LOOKUP_RETRIES` for each PR over the life of the process.
+The review cost is bounded the same way, not just the lookup: `main`
 does not put `Tracker`'s `None` straight into `signals_by_pr`. When the
 snapshot's `updatedAt` is non-empty, `signals.degraded` turns it into a
 fingerprint carrying `head_oid` and `mode` from the snapshot and, in place of
@@ -573,6 +589,8 @@ It's unconditional for this provider (`SHIM_NORMALIZE=0` removes the hop) rather
 
 kindex is `required = true` and Linear is not. A server that fails to start is skipped silently by default, and a non-required server also loses a race: Codex waits for the initialize handshake but not `tools/list`, so the first model request of every pass carries no tools from it (spec measurement 10). `required` makes Codex wait, so the graph the prompt promises is there from request one, and a start failure fails the pass loudly through the usual WARN tail and failure count. Linear is remote and an outage must not fail reviews, so it can miss its first request; `codex_pass.mcp_failure_line` echoes the first MCP failure line (400 characters) as a WARN, "an MCP server failed; this pass may have run without it", on a pass that otherwise succeeded. The measurements are in `docs/superpowers/specs/2026-10-16-codex-mcp-design.md`.
 
+**The round line goes at the end of the task prompt under Codex.** `codex exec resume` keeps the `developer_instructions` its session started with and ignores the ones it is given (measured 2026-12-29 on 0.162.1), so every round after the first used to say round 1. The persona is the same on every pass, so it stays there, and `_run_one` appends `round_line_for` to the prompt, an operator's included. That is one more thing added to an override, after `WORKTREE_STANZA`. One setting does reach a resumed session, `model_instructions_file`, and was turned down: it replaces Codex's own 22,000-character base prompt, so keeping that would mean copying it out of `codex debug models` for every model, and a base prompt that changes each round sits ahead of the whole history and costs the session its prompt cache. A fresh session per round would cost a full re-read.
+
 Facts the code rests on (codex-cli 0.162.1, measured 2026-10-16):
 
 - A reviewed repo's `.codex/config.toml` starts its MCP servers in a fresh `CODEX_HOME` with no trust entry. `--ignore-user-config` stops that, so it's on every pass. It also skips `$CODEX_HOME/config.toml`, so Codex settings come from `-c` flags only.
@@ -665,7 +683,7 @@ All config is via environment variables (`.env.example` documents them). `AGENT`
 - The auto-updater is disabled (`DISABLE_AUTOUPDATER=1`) and onboarding is pre-accepted via a baked `~/.claude.json` so headless runs never block on a first-run prompt.
 - `docker run --env-file` does no shell quote processing, so a quoted env-file value arrives with literal quotes and fails late and confusingly (a quoted `ANTHROPIC_BASE_URL` produces `"https://…"/v1/messages`, an unparseable URL, at request time rather than startup). `strip_surrounding_quotes` removes one matched pair from the operator-supplied vars and warns; `providers.check_url` rejects a non-`http(s)` base URL at startup, and also rejects one ending in an endpoint path (`/v1/messages`, `/v1/chat/completions`, …) because Claude Code appends `/v1/messages` itself and the doubled path 404s every request — a bare trailing `/v1` is left alone, since the Vertex base URL requires one. Keep new operator-facing vars on that list unless the var is a free-text prompt, which is exempt for the reason spelled out in the comment at the list itself, and don't write quoted examples in `.env.example`.
 - `--mcp-config` is variadic, so the `--` before the prompt in `reviewer/passes.py`'s `build_argv` is load-bearing — without it the CLI parses the prompt as another config path.
-- Persona text goes in `--append-system-prompt`, never appended to `REVIEW_PROMPT`: the verbatim-operator-prompt guarantee depends on that separation. And it must be re-passed on resumed passes, because the flag does not survive `--resume`. That guarantee has exactly one exception, `WORKTREE_STANZA` under concurrency, appended after the operator's own `_SUFFIX` so their last word cannot displace it; anything else you are tempted to append to a prompt goes in the defaults or in a system prompt instead.
+- Persona text goes in `--append-system-prompt`, never appended to `REVIEW_PROMPT`: the verbatim-operator-prompt guarantee depends on that separation. And it must be re-passed on resumed passes, with `--system-prompt-snapshot off`, or Claude Code sends the session's first system prompt again. That guarantee has one exception under every agent, `WORKTREE_STANZA` under concurrency, appended after the operator's own `_SUFFIX` so their last word cannot displace it; anything else you are tempted to append to a prompt goes in the defaults or in a system prompt instead.
 - Both bash suites stop because the supervisor stops: their baselines set `MAX_CYCLES` (1 for `test-providers.sh`, 2 for `test-personas.sh`). The interval between cycles is a `time.sleep()` inside Python now, so the old trick of a `sleep` stub exiting non-zero and tripping the entrypoint's `set -e` has nothing left to hook, and a baseline that lost its `MAX_CYCLES` would hang the suite rather than fail it. Both keep a no-op `sleep` stub anyway, because the shell still sleeps while waiting for the LiteLLM translator to answer.
 - The `python3` stub in `test-providers.sh` dispatches on the script path instead of stubbing the interpreter outright. There are two callers: the Workers AI normalizer, which must be faked, and the review supervisor, which must be real. A blanket stub swallows the supervisor and the suite hangs forever on a `tail -f` that nothing ends. The supervisor arm also remaps the image path `/opt/claudebox/reviewer/review_loop.py` to the checkout under test.
 - `USAGE_LIMIT_RE` compiles with `re.MULTILINE` because the shell classified limits with `grep`, which is line-oriented. The flag is belt-and-braces: the `429`/`529` arm reads `(^|[^0-9])(429|529)([^0-9]|$)`, a newline is a non-digit, so a status code on its own line matches through `[^0-9]` and the anchors are consulted only at the string's own ends, where they match with or without the flag. Removing it classifies nothing differently today, and an edit that narrows those character classes would need it.
@@ -695,8 +713,15 @@ All config is via environment variables (`.env.example` documents them). `AGENT`
   to phase 1 with no error anywhere; `tests/test_personas.py`'s shipped-phases
   test is what fails instead. Keep the key when reviewing an importer diff.
 - The round line goes in the system prompt beside the persona, never in the
-  task prompt, and for the same reasons: `--append-system-prompt` is re-passed
-  on `--resume`, and an operator override must not be edited.
+  task prompt, because an operator override must not be edited. Codex is the
+  exception, since `codex exec resume` ignores new instructions: there it ends
+  the task prompt, overrides included, and must stay out of
+  `developer_instructions`, where the recorded round 1 would contradict it.
+- Whether a resumed pass gets new system text is the CLI's choice and has
+  changed under us once: `claude-code` is installed unpinned, and the snapshot
+  arrived in an ordinary release. The suites stub the CLIs, so they prove the
+  flags and nothing about what reaches the model. After a bump of either CLI,
+  run three rounds of one session against a fake API and read the requests.
 - The `claudebox` profile name is repeated in four places that must agree:
   `graph_snapshot.CONTAINER_PROFILE`, the `kin.yaml` the entrypoint writes,
   `KIN_PROFILE` in the `kindex` server's env inside `mcp.json`, and the same in

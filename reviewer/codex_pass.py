@@ -96,8 +96,11 @@ def build_argv(
     without it. --strict-config makes an unknown -c key an error: codex
     otherwise ignores one silently, which once left a "fallback off" setting
     that did not exist looking like a guard. developer_instructions carries
-    the persona on every call, the way --append-system-prompt does. MCP servers
-    arrive here as `-c` flags because --ignore-user-config skips every config
+    the persona. `exec resume` ignores the value it is given and keeps the one
+    the session started with (measured on 0.162.1), so nothing that changes
+    between rounds may go in it: Supervisor._run_one puts the round line in the
+    prompt. It is still passed on every call, in case a later codex starts
+    reading it. MCP servers arrive here as `-c` flags because --ignore-user-config skips every config
     file. `--` comes before the session id and the prompt, so a prompt that
     starts with a dash is never read as a flag.
     """

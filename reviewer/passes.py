@@ -163,10 +163,13 @@ def build_argv(
 ) -> List[str]:
     """The claude invocation.
 
-    --append-system-prompt is passed on EVERY invocation, resumed included: the
-    flag does not survive --resume (measured 2026-08-21). It also keeps the
-    persona out of the task prompt, which is what makes the verbatim-operator-
-    prompt guarantee possible.
+    --append-system-prompt is passed on EVERY invocation, resumed included, and
+    --system-prompt-snapshot off is what makes the resumed one count. Claude Code
+    otherwise records the system prompt on a session's first request and sends
+    that record on every resume, whatever the resume passes, so every later
+    round would read round 1's line (measured on 2.1.358, 2026-12-29). The flag
+    keeps the persona out of the task prompt, which is what makes the
+    verbatim-operator-prompt guarantee possible.
 
     The `--` before the prompt is load-bearing: --mcp-config is variadic, so
     without it the CLI parses the prompt as another config path.
@@ -180,6 +183,7 @@ def build_argv(
         "--dangerously-skip-permissions",
         "--model", model,
         "--append-system-prompt", persona_prompt,
+        "--system-prompt-snapshot", "off",
         "--tools", ",".join(REVIEW_TOOLS),
     ]
     argv += list(mcp_args)

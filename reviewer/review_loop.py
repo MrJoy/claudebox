@@ -499,6 +499,9 @@ class Supervisor:
     ) -> Optional[str]:
         return self.decider.note_signal(pr, signal, same_diff)
 
+    def defer_first_lookup(self, pr: int) -> Tuple[bool, Optional[str]]:
+        return self.decider.defer_first_lookup(pr)
+
     def carry_unchanged_diff(
         self,
         pr: int,
@@ -627,11 +630,16 @@ class Supervisor:
                     cwd=self.cwd,
                 )
             if self.agent == "codex":
+                # `codex exec resume` keeps the instructions its session began
+                # with, so a round line sent with the persona would say round 1
+                # for good. It goes last in the prompt, an operator's included,
+                # and never in the instructions, where the recorded round 1
+                # would contradict it.
                 return codex_pass.run_pass(
                     pair=pair,
-                    prompt=prompt,
+                    prompt=f"{prompt} {self.decider.round_line_for(pair)}",
                     session_id=session_id,
-                    persona_prompt=self.system_prompt_for(pair),
+                    persona_prompt=self.decider.persona_prompt_for(pair),
                     model=self.model,
                     mcp_args=self.mcp_args,
                     cwd=self.cwd,
@@ -1161,6 +1169,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     return settle if age is None else max(0, round(settle - age))
                 log("Settling, left for the next poll: "
                     + " ".join(f"#{s.number} ({_left(s)}s)" for s in settling) + ".")
+            deferred = set()
             for snap in snapshots:
                 sig = tracker.signal_for(
                     snap, lambda s: gh.pr_signal(s, env))
@@ -1174,6 +1183,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     # instead of "fail open forever".
                     sig = signals_mod.degraded(snap)
                     if sig is not None:
+                        # The restart hold is asked once per PR, and a failed
+                        # lookup can't answer it, so look again first. A PR
+                        # with no updatedAt still fails open on every poll.
+                        leave, line = supervisor.defer_first_lookup(snap.number)
+                        if line:
+                            log(line)
+                        if leave:
+                            tracker.forget(snap.number)
+                            deferred.add(snap.number)
+                            continue
                         log(f"WARN: could not read PR #{snap.number}'s "
                             "comment activity; gating it on updatedAt until "
                             "the lookup recovers.")
@@ -1196,6 +1215,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 ):
                     if line:
                         log(line)
+            # Out of the cycle altogether, like a settling PR. Left in, a PR
+            # with no session would run.
+            snapshots = [s for s in snapshots if s.number not in deferred]
 
         groups = supervisor.build_groups([(s.number, s.mode) for s in snapshots])
         skipped = [

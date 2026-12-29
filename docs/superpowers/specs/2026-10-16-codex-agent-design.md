@@ -71,6 +71,10 @@ Measured with throwaway repos and the operator's ChatGPT login:
    on `codex exec resume <id>` when passed again. Whether it survives resume
    without being passed again was ambiguous, so it is passed on every call,
    matching what claudebox already does for Claude.
+   **Corrected 2026-12-29:** a resume ignores the new value and keeps the one
+   the session started with, so the round stanza sent here stayed at round 1.
+   Measured on 0.162.1 by reading the requests of three rounds of one session
+   against a fake API. Why this measurement read otherwise is not known. See "The pass under Codex".
 4. A repo's `.codex/config.toml` declaring an MCP server **started that server**
    under an empty `CODEX_HOME`, with no trust entry for the repo. That is the
    container's situation by default. With `--ignore-user-config` it did not start.
@@ -169,9 +173,9 @@ Invocation, fresh and resumed:
 codex exec [resume] --json --strict-config --ignore-user-config
   --dangerously-bypass-approvals-and-sandbox
   -m <model>
-  -c developer_instructions=<persona + round stanza, TOML-quoted>
+  -c developer_instructions=<persona, TOML-quoted>
   -c check_for_update_on_startup=false
-  -- [<thread_id>] <prompt>
+  -- [<thread_id>] <prompt> <round stanza>
 ```
 
 - Run with `stdin=DEVNULL` (recon 2). The Claude path gets it too; it is
@@ -179,15 +183,20 @@ codex exec [resume] --json --strict-config --ignore-user-config
 - `--dangerously-bypass-approvals-and-sandbox` is the counterpart of
   `--dangerously-skip-permissions`. The container stays the boundary, as today;
   Codex's own sandbox needs kernel features `--cap-drop ALL` removes.
-- `developer_instructions` carries what `--append-system-prompt` carries for
-  Claude: the persona followed by the round stanza, on every call. `-c` parses
+- `developer_instructions` carries the persona, on every call. Until 2026-12-29
+  it carried the round stanza too, which never reached a resumed pass (recon 3).
+  The stanza now ends the task prompt, an operator's override included, and is
+  kept out of the instructions so the recorded round 1 cannot contradict it.
+  `model_instructions_file` does reach a resumed session, but it replaces
+  Codex's base prompt, and changing it every round costs the session its prompt
+  cache. `-c` parses
   its value as TOML and falls back to a raw string if that fails, so the value is
   always emitted as a valid TOML basic string, never left to the fallback.
 - No `--mcp-config` equivalent. MCP servers arrive as `-c mcp_servers.*` flags
   (`2026-10-16-codex-mcp-design.md`).
 - The session id comes from `thread.started.thread_id`, recovered as the stream
   arrives, before the exit code is judged, exactly as `session_id` is today.
-- The task prompts are unchanged, except that the kindex and Linear stanzas appear
+- The task prompts are unchanged, except that the round stanza follows them and the kindex and Linear stanzas appear
   only when the matching server is wired (`2026-10-16-codex-mcp-design.md`). `GH_STANZA`, `TEST_STANZA`, `PLAN_STANZA` and
   `WORKTREE_STANZA` apply as they do under Claude.
 

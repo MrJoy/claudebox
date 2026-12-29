@@ -357,3 +357,11 @@ class Tracker:
             self.polled[number] = stamp
         self._cache[number] = result
         return result
+
+    def forget(self, number: int) -> None:
+        """Make the next poll look this PR up again, though it hasn't moved.
+
+        For a failed first lookup. The caller bounds how often, since the cache
+        is otherwise what keeps an outage at one lookup per updatedAt change.
+        """
+        self.polled.pop(number, None)
