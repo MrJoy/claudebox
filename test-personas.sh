@@ -693,7 +693,8 @@ cycle "phases: Sage runs after its siblings whatever the selector order" \
 
 # The round line rides in --append-system-prompt beside the persona. Round 2 on
 # the resumed pass is the assertion that matters: like the persona, the line
-# has to be re-passed, because the flag does not survive --resume. The task
+# has to be re-passed, and the snapshot has to be off, or Claude Code sends
+# round 1's system prompt again. A stub can only prove the flags. The task
 # prompt is pinned byte-for-byte by tests/fixtures, so "not in the task prompt"
 # is already proven there.
 cycle "rounds: the resumed pass carries round 2 beside its persona" \
@@ -703,7 +704,9 @@ cycle "rounds: the resumed pass carries round 2 beside its persona" \
      NOARGV:1:"This is round 2 of your review" \
      ARGV:2:"--resume S1" \
      ARGV:2:"You are a Red Team security reviewer" \
-     ARGV:2:"This is round 2 of your review"
+     ARGV:2:"This is round 2 of your review" \
+     ARGV:1:"--system-prompt-snapshot off" \
+     ARGV:2:"--system-prompt-snapshot off"
 
 # Both assertions are adjacency assertions, the same technique the --resume ones
 # use. Asserting the two strings separately would pass just as happily with the
@@ -789,6 +792,17 @@ cycle "codex: a resumed pass still carries its persona and the lockdown" \
      MATCHCOUNT:"exec resume&&--ignore-user-config&&developer_instructions=&&You are a Subject Matter Expert":1 \
      MATCHCOUNT:"exec resume&&--ignore-user-config&&developer_instructions=&&You are a Sage":1 \
      MATCHCOUNT:"--dangerously-bypass-hook-trust":0
+
+# `codex exec resume` keeps the developer_instructions its session started with,
+# so the round line goes at the end of the task prompt, an operator's included.
+cycle "codex: each round's line reaches a resumed pass, in the prompt" \
+  AGENT=codex PERSONAS=red_team PR_IDS=12 \
+  REVIEW_PROMPT="review {{PR}} my way" FOLLOWUP_PROMPT="again {{PR}} my way" \
+  -- CALLS:2 \
+     ARGV:1:"review 12 my way This is round 1 of your review" \
+     ARGV:2:"exec resume" \
+     ARGV:2:"again 12 my way This is round 2 of your review" \
+     NOARGV:2:"This is round 1 of your review"
 
 cycle "codex: model defaults to gpt-6.1-sol" \
   AGENT=codex PERSONAS=red_team MAX_CYCLES=1 \
@@ -1051,7 +1065,7 @@ refuses "modes: a mode tree with no output contract refuses at startup" \
   -- PERSONA_DIR="$NO_SHARED" PERSONAS=red_team
 
 # The property the whole persona design rests on, now asserted per mode: the flag
-# does not survive --resume, so a resumed plan pass must re-carry its plan persona.
+# is all the system text a resumed pass gets, so a resumed plan pass must re-carry its plan persona.
 cycle "modes: a resumed plan pass still carries its plan persona" \
   PLAN_PERSONAS=user STUB_PLAN_PRS=1 \
   -- CALLS:2 \
@@ -1305,7 +1319,7 @@ cycle "parallel: MAX_CONCURRENT_PASSES caps the peak without dropping a pass" \
   -- CALLS:5 MAXINFLIGHT:2
 
 # The property the persona design rests on, now under concurrency:
-# --append-system-prompt does not survive --resume, so cycle two has to re-pass
+# --append-system-prompt is all a resumed pass gets, so cycle two has to re-pass
 # it. Five resumed passes, and each carries its OWN persona -- the part that a
 # session map keyed on something coarser than the pair would break, and that
 # MATCHCOUNT:--resume:5 on its own would not notice.

@@ -14,7 +14,9 @@ from dataclasses import replace
 
 import _path  # noqa: F401
 
+import decisions
 import gh
+import prompts
 import review_loop
 import signals
 from common import ConfigError, Pair
@@ -1388,15 +1390,63 @@ class CodexDispatchTest(unittest.TestCase):
         self._patch(review_loop.codex_pass, codex)
         self._patch(review_loop.passes, lambda **kw: claude_calls.append(kw) or ok())
         pair = Pair(12, "code", "red_team")
-        # Read before the run: a completed pass advances the round counter.
-        expected_system = s.system_prompt_for(pair)
         with contextlib.redirect_stdout(io.StringIO()):
             s.run_cycle(grouped(pair))
         self.assertEqual(claude_calls, [])
         self.assertEqual(len(codex_calls), 1)
-        self.assertEqual(codex_calls[0]["persona_prompt"], expected_system)
         self.assertEqual(codex_calls[0]["model"], "gpt-6.1-sol")
         self.assertEqual(codex_calls[0]["mcp_args"], ["--strict-mcp-config"])
+
+    def _codex_rounds(self, s, n):
+        """What codex_pass was handed on each of n rounds of one pair."""
+        calls = []
+        self._patch(review_loop.codex_pass, lambda **kw: calls.append(kw) or ok("T1"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            for _ in range(n):
+                s.run_cycle(grouped(Pair(12, "code", "red_team")))
+        return calls
+
+    def test_codex_gets_each_rounds_line_in_the_prompt(self):
+        # `codex exec resume` ignores new developer_instructions, so a round
+        # line sent there would stay at round 1 for the session's life.
+        calls = self._codex_rounds(self._supervisor(), 3)
+        self.assertEqual([c["session_id"] for c in calls], [None, "T1", "T1"])
+        self.assertEqual(
+            [c["prompt"] for c in calls],
+            ["review #12 " + prompts.round_stanza("code", 1),
+             "recheck #12 " + prompts.round_stanza("code", 2),
+             "recheck #12 " + prompts.round_stanza("code", 3)])
+
+    def test_codex_instructions_carry_the_persona_and_no_round(self):
+        # Codex records them on the first pass. A round line in there would
+        # contradict the prompt from round 2 on, with more authority than it.
+        calls = self._codex_rounds(self._supervisor(), 2)
+        self.assertEqual([c["persona_prompt"] for c in calls], ["rt", "rt"])
+
+    def test_a_fresh_codex_session_past_round_one_is_told_the_commit(self):
+        s = self._supervisor()
+        pair = Pair(12, "code", "red_team")
+        s.rounds[pair] = 1
+        s.reviewed[pair] = signals.Signal(head_oid="a" * 40, mode="code", newest_human="")
+        calls = self._codex_rounds(s, 1)
+        self.assertIsNone(calls[0]["session_id"])
+        self.assertEqual(
+            calls[0]["prompt"],
+            "review #12 " + prompts.round_stanza("code", 2, "a" * 40))
+
+    def test_the_other_agents_keep_the_round_out_of_the_prompt(self):
+        for agent, module in (("claude", review_loop.passes), ("dsh", review_loop.dsh_pass)):
+            with self.subTest(agent=agent):
+                s = self._supervisor()
+                s.agent = agent
+                calls = []
+                self._patch(module, lambda **kw: calls.append(kw) or ok("T1"))
+                with contextlib.redirect_stdout(io.StringIO()):
+                    for _ in range(2):
+                        s.run_cycle(grouped(Pair(12, "code", "red_team")))
+                self.assertEqual([c["prompt"] for c in calls], ["review #12", "recheck #12"])
+                self.assertEqual([c["persona_prompt"] for c in calls],
+                                 ["rt\n" + prompts.round_stanza("code", n) for n in (1, 2)])
 
     def test_spawn_failure_names_the_agent(self):
         s = self._supervisor()
@@ -1561,14 +1611,8 @@ class GitFetchFailureTest(unittest.TestCase):
         self.assertIn("git fetch failed", out)
 
 
-class CycleGateTest(unittest.TestCase):
-    """What the cycle body does with the change gate, driven through main().
-
-    Both properties here are ordering properties, and reading the code is the
-    only other thing that pins them: the gate has to skip the stage-two lookup
-    entirely rather than make it and ignore the answer, and the settle filter
-    has to run before the tracker rather than after it.
-    """
+class MainLoopCase(unittest.TestCase):
+    """Polls through main() with GitHub and the passes stubbed out."""
 
     def _cycle(self, snapshots, make_signal=None, **env):
         original = os.environ.copy()
@@ -1622,6 +1666,16 @@ class CycleGateTest(unittest.TestCase):
         return signals.Signal(head_oid=snap.head_oid, mode=snap.mode,
                               newest_human="",
                               own_head=snap.head_oid, own_head_since="t2")
+
+
+class CycleGateTest(MainLoopCase):
+    """What the cycle body does with the change gate, driven through main().
+
+    Both properties here are ordering properties, and reading the code is the
+    only other thing that pins them: the gate has to skip the stage-two lookup
+    entirely rather than make it and ignore the answer, and the settle filter
+    has to run before the tracker rather than after it.
+    """
 
     def test_main_holds_a_pr_claudebox_already_covered(self):
         snap = gh.PRSnapshot(12, "code", "abcdef1234", self._snap().updated_at)
@@ -1765,15 +1819,139 @@ class CycleGateTest(unittest.TestCase):
         self.assertRegex(log, r"Settling, left for the next poll: #12 \(359[0-9]s\)\.")
 
 
+class FirstLookupRetryTest(MainLoopCase):
+    """A PR's first comment lookup gets retried before it costs a review.
+
+    The restart hold is asked once, at first sight, so a lookup that failed
+    there used to buy a full review of a PR claudebox had already covered.
+    """
+
+    RETRIES = decisions.FIRST_LOOKUP_RETRIES
+
+    def _polls(self, answers, snaps=None, **env):
+        """One main() over len(answers) polls. answers: a failed lookup is None,
+        "held" is a PR claudebox covered, "new" one it never commented on. The
+        last answer repeats."""
+        answers = list(answers)
+        made = []
+
+        def answer(snap):
+            made.append(snap.number)
+            kind = answers[min(len(made), len(answers)) - 1]
+            if kind is None:
+                return None
+            return self._held(snap) if kind == "held" else signals.Signal(
+                snap.head_oid, snap.mode, "")
+        env.setdefault("MAX_CYCLES", str(len(answers)))
+        return self._cycle(snaps or [self._covered()], make_signal=answer, **env)
+
+    def _covered(self, number=12):
+        return gh.PRSnapshot(number, "code", "abcdef1234", self._snap().updated_at)
+
+    def test_a_lookup_that_recovers_is_held_not_reviewed(self):
+        looked_up, reviewed, log = self._polls([None, "held", "held"])
+        # Asked again although updatedAt never moved, then cached as usual.
+        self.assertEqual(looked_up, [12, 12])
+        self.assertEqual(reviewed, [])
+        self.assertIn("leaving it for the next poll (retry 1 of", log)
+        self.assertIn("holding it until a push or a reply", log)
+        self.assertNotIn("gating it on updatedAt", log)
+
+    def test_the_last_retry_can_still_take_the_hold(self):
+        looked_up, reviewed, _ = self._polls([None] * self.RETRIES + ["held"])
+        self.assertEqual(len(looked_up), self.RETRIES + 1)
+        self.assertEqual(reviewed, [])
+
+    def test_a_recovered_lookup_with_nothing_to_hold_on_is_reviewed(self):
+        _, reviewed, log = self._polls([None, "new"])
+        self.assertEqual(reviewed, [12])
+        self.assertNotIn("holding it", log)
+
+    def test_an_outage_is_reviewed_when_the_retries_run_out(self):
+        # One poll short of the limit nothing has run; the next one reviews.
+        _, reviewed, log = self._polls([None] * self.RETRIES)
+        self.assertEqual(reviewed, [])
+        self.assertNotIn("reviewing it without knowing", log)
+
+        looked_up, reviewed, log = self._polls([None] * (self.RETRIES + 3))
+        self.assertEqual(reviewed, [12])
+        # The failure is cached once the retries are spent, so a long outage
+        # costs no more requests than this.
+        self.assertEqual(len(looked_up), self.RETRIES + 1)
+        self.assertEqual(log.count("leaving it for the next poll (retry"), self.RETRIES)
+        self.assertEqual(log.count("reviewing it without knowing"), 1)
+
+    def test_a_moving_pr_does_not_restart_its_retries(self):
+        # Every push moves updatedAt. Counting per updatedAt would leave a busy
+        # PR unreviewed for as long as the outage lasts.
+        polls = iter(range(self.RETRIES + 1))
+
+        class Moving(list):
+            def __iter__(inner):
+                n = next(polls)
+                return iter([gh.PRSnapshot(12, "code", "%07x" % n,
+                                           self._snap(age=7200 - n * 60).updated_at)])
+        _, reviewed, _ = self._polls([None] * (self.RETRIES + 1), snaps=Moving([1]))
+        self.assertEqual(reviewed, [12])
+
+    def test_the_other_prs_are_reviewed_meanwhile(self):
+        snaps = [self._covered(12), self._covered(13)]
+        _, reviewed, log = self._cycle(
+            snaps, make_signal=lambda s: None if s.number == 12 else signals.Signal(
+                s.head_oid, s.mode, ""))
+        self.assertEqual(reviewed, [13])
+        self.assertNotIn("Unchanged since their last review", log)
+
+    def test_a_pr_already_judged_is_reviewed_on_the_first_failure(self):
+        stamps = [self._snap(age=7200).updated_at, self._snap(age=3600).updated_at]
+        polls = iter(range(2))
+
+        class Moving(list):
+            def __iter__(inner):
+                return iter([gh.PRSnapshot(12, "code", "abc", stamps[next(polls)])])
+        _, reviewed, log = self._polls(["new", None], snaps=Moving([1]))
+        self.assertEqual(reviewed, [12, 12])
+        self.assertNotIn("leaving it for the next poll (retry", log)
+        self.assertIn("gating it on updatedAt until the lookup recovers", log)
+
+    def test_no_update_time_is_reviewed_at_once_as_before(self):
+        # Nothing bounds its reviews to one per change, retries or not.
+        _, reviewed, log = self._polls(
+            [None], snaps=[gh.PRSnapshot(12, "code", "abc", "")])
+        self.assertEqual(reviewed, [12])
+        self.assertIn("reviewing it rather than skipping it", log)
+
+    def test_a_deferred_pr_leaves_no_trace_in_the_cycles_bookkeeping(self):
+        made = []
+        original = review_loop.Supervisor.__init__
+
+        def spy(inner, *args, **kwargs):
+            original(inner, *args, **kwargs)
+            inner.state.cut_group = (13, "code")
+            inner.state.owed = {Pair(13, "code", "red_team")}
+            made.append(inner)
+        self.addCleanup(setattr, review_loop.Supervisor, "__init__", original)
+        review_loop.Supervisor.__init__ = spy
+        self._polls([None])
+        state = made[0].state
+        self.assertEqual((state.seen, state.held, state.reviewed), (set(), {}, {}))
+        self.assertEqual(state.cut_group, (13, "code"))
+        self.assertEqual(state.owed, {Pair(13, "code", "red_team")})
+
+
 class DegradedSignalGateTest(unittest.TestCase):
     """A stage-two lookup that fails durably must still bound the review to
     once per updatedAt change (task 11) -- gh.pr_signal returning None on
     every call must not mean signals_by_pr never gets an entry for that PR.
 
-    Two polls happen inside one main() call, via MAX_CYCLES=2, so the same
-    Tracker instance sees both -- exactly how two 60s ticks of the real loop
-    would share it.
+    Every poll happens inside one main() call, via MAX_CYCLES, so the same
+    Tracker instance sees them all -- exactly how the 60s ticks of the real
+    loop would share it. A PR's first lookup is retried before the outage gets
+    a review at all (FirstLookupRetryTest), so each case polls through those
+    retries first.
     """
+
+    RETRIES = decisions.FIRST_LOOKUP_RETRIES
 
     def _stamp(self, age=3600.0):
         return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - age))
@@ -1820,7 +1998,7 @@ class DegradedSignalGateTest(unittest.TestCase):
     def test_unchanged_updated_at_reviews_once_not_every_poll(self):
         stamp = self._stamp()
         snap = gh.PRSnapshot(12, "code", "abc", stamp)
-        reviewed, _ = self._run([[snap], [snap]])
+        reviewed, _ = self._run([[snap]] * (self.RETRIES + 3))
         self.assertEqual(reviewed, [12])
 
     def test_updated_at_moving_during_the_outage_reviews_each_time(self):
@@ -1829,14 +2007,14 @@ class DegradedSignalGateTest(unittest.TestCase):
         # on updatedAt for exactly this reason.
         snap1 = gh.PRSnapshot(12, "code", "abc", self._stamp(age=3600.0))
         snap2 = gh.PRSnapshot(12, "code", "abc", self._stamp(age=60.0))
-        reviewed, _ = self._run([[snap1], [snap2]])
+        reviewed, _ = self._run([[snap1]] * (self.RETRIES + 1) + [[snap2]])
         self.assertEqual(reviewed, [12, 12])
 
     def test_head_oid_moving_with_updated_at_fixed_still_reviews_each_time(self):
         stamp = self._stamp()
         snap1 = gh.PRSnapshot(12, "code", "aaaaaaa", stamp)
         snap2 = gh.PRSnapshot(12, "code", "bbbbbbb", stamp)
-        reviewed, _ = self._run([[snap1], [snap2]])
+        reviewed, _ = self._run([[snap1]] * (self.RETRIES + 1) + [[snap2]])
         self.assertEqual(reviewed, [12, 12])
 
     def test_the_two_degraded_warnings_say_different_things(self):
@@ -1845,7 +2023,7 @@ class DegradedSignalGateTest(unittest.TestCase):
         # an updatedAt is gated on it and reviews once, and one without really
         # does fail open on every poll.
         with_stamp = gh.PRSnapshot(12, "code", "abc", self._stamp())
-        _, log = self._run([[with_stamp]])
+        _, log = self._run([[with_stamp]] * (self.RETRIES + 1))
         self.assertIn("gating it on updatedAt until the lookup recovers", log)
         self.assertNotIn("reviewing it rather than skipping it", log)
 
@@ -3107,10 +3285,11 @@ class AbandonBackoffTest(unittest.TestCase):
 class OutageRecoveryTest(unittest.TestCase):
     """The whole degraded-fingerprint story, end to end through main().
 
-    Stage two goes down, stays down for a second poll, and then answers again.
+    Stage two is down from the start, outlasts the first lookup's retries,
+    stays down for another poll, and then answers again.
     The PR is reviewed exactly once while it is down -- the degraded
     fingerprint keys on updatedAt, and Tracker caches the failure against the
-    same value, so the second poll asks nothing and reviews nothing. Recovery
+    same value, so the next poll asks nothing and reviews nothing. Recovery
     arrives with the next updatedAt change, which is the only thing that
     retries the lookup, and a real fingerprint can never equal a fabricated
     one, so the PR is reviewed once more and then goes quiet again.
@@ -3164,13 +3343,14 @@ class OutageRecoveryTest(unittest.TestCase):
 
     def test_an_outage_reviews_once_and_recovery_reviews_once_more(self):
         down = gh.PRSnapshot(12, "code", "abc", self._stamp(3600))
-        # The comment claudebox posted on the first poll is itself an updatedAt
+        # The comment claudebox posted on its review is itself an updatedAt
         # change, which is what retries the lookup once the outage lifts.
         up = gh.PRSnapshot(12, "code", "abc", self._stamp(600))
-        snapshots = [down, down, up, up]
+        outage = decisions.FIRST_LOOKUP_RETRIES + 2
+        snapshots = [down] * outage + [up, up]
 
         def signal_per_cycle(n, snap):
-            if n <= 2:
+            if n <= outage:
                 return None
             return signals.Signal(head_oid=snap.head_oid, mode=snap.mode,
                                   newest_human="2026-08-30T00:00:00Z")
