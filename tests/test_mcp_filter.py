@@ -276,6 +276,16 @@ class LifetimeTest(unittest.TestCase):
         self.assertEqual(proxy.wait(timeout=30), 128 + signal.SIGTERM)
         self.assertGone(pid)
 
+    def test_a_terminated_proxy_kills_a_server_that_will_not_leave(self):
+        # The client's pipe stays open, and the server ignores both SIGTERM and
+        # EOF, so only the handler can end it.
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            with self.subTest(sig=sig):
+                proxy, pid = self.start("ignores-everything")
+                proxy.send_signal(sig)
+                self.assertEqual(proxy.wait(timeout=30), 128 + signal.SIGKILL)
+                self.assertGone(pid)
+
     def test_a_server_that_dies_ends_the_proxy_while_the_client_waits(self):
         # The client's end of stdin stays open. Without this the client would
         # wait forever on an answer nobody is left to send.

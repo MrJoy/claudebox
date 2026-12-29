@@ -140,9 +140,14 @@ def run(argv: List[str], allowed: FrozenSet[str] = kindex_tools.READ_TOOLS) -> i
     assert proc.stdin is not None and proc.stdout is not None
 
     # An agent may signal its MCP servers instead of closing their stdin. The
-    # default action would kill this process and leave kin-mcp to notice.
-    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(sig, lambda *_: proc.terminate())
+    # default action would kill this process and leave kin-mcp to notice. The
+    # agent's pipe may stay open, so nothing else would get to the kill.
+    def on_signal(*_: Any) -> None:
+        proc.terminate()
+        threading.Timer(_GRACE_SECONDS, proc.kill).start()
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, on_signal)
 
     def pump_client() -> None:
         try:
