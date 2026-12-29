@@ -464,6 +464,7 @@ def pr_signal(snapshot: PRSnapshot, env: Mapping[str, str],
             (stamp, body) for _i, stamp, body, _sha in entries),
         own_head=own_head,
         own_head_since=own_since,
+        base_ref=snapshot.base_ref,
     )
 
 

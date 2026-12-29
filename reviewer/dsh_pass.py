@@ -147,13 +147,16 @@ def add_usage(total: List[int], event: Dict[str, Any]) -> None:
     """Add one step's tokens to [uncached, cached, output].
 
     dsh reports usage per model request, on the event that ends a step, and
-    counts cached tokens outside inputTokens. It leaves usage off a step it
-    could not measure in full.
+    counts cached tokens outside inputTokens, both the ones read and the ones
+    written. A written token was sent in full, so it counts as uncached here as
+    it does for Claude. Ollama Cloud reports no writes today. dsh leaves usage
+    off a step it could not measure in full.
     """
     usage = event.get("usage")
     if event.get("type") != "status" or not isinstance(usage, dict):
         return
-    for i, key in enumerate(("inputTokens", "cacheReadTokens", "outputTokens")):
+    for i, key in ((0, "inputTokens"), (0, "cacheWriteTokens"),
+                   (1, "cacheReadTokens"), (2, "outputTokens")):
         value = usage.get(key)
         if isinstance(value, int):
             total[i] += value

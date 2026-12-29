@@ -225,6 +225,12 @@ class PrModesTest(unittest.TestCase):
         payload = [{"number": 12, "labels": [{"color": "f00"}]}]
         self.assertEqual(gh.pr_modes(payload, "plan"), [snap(12, "code")])
 
+    def test_the_base_branch_rides_along(self):
+        payload = [{"number": 12, "labels": [], "baseRefName": "develop"},
+                   {"number": 13, "labels": []}, {"number": 14, "baseRefName": None}]
+        self.assertEqual([s.base_ref for s in gh.pr_modes(payload, "plan")],
+                         ["develop", "", ""])
+
     def test_head_and_update_time_ride_along(self):
         payload = [{"number": 12, "labels": [], "headRefOid": "abc123",
                      "updatedAt": "2026-08-31T12:00:00Z"}]
@@ -715,7 +721,11 @@ class PRSignalTest(unittest.TestCase):
     def setUp(self):
         self.SNAP = gh.PRSnapshot(
             number=12, mode="code", head_oid="abc123",
-            updated_at="2026-08-31T12:00:00Z")
+            updated_at="2026-08-31T12:00:00Z", base_ref="develop")
+
+    def test_the_fingerprint_records_the_base(self):
+        run = runner(Result(0, '{"comments": [], "reviews": []}'), Result(0, "[]"))
+        self.assertEqual(gh.pr_signal(self.SNAP, self.ENV, run=run).base_ref, "develop")
 
     def test_unsigned_conversation_comment_sets_newest_human(self):
         view = json.dumps({

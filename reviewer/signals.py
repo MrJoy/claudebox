@@ -54,6 +54,9 @@ class Signal:
     # claudebox's first comment of the round on own_head (see covered_head).
     # A human comment after it may have landed mid-round.
     own_head_since: str = field(default="", compare=False)
+    # The branch the PR merged into when this was taken. Outside equality because
+    # editing the base branch alone does not buy a review.
+    base_ref: str = field(default="", compare=False)
 
 
 def is_own(body: Optional[str]) -> bool:
@@ -243,6 +246,7 @@ def degraded(snapshot) -> Optional[Signal]:
         head_oid=snapshot.head_oid,
         mode=snapshot.mode,
         newest_human=_DEGRADED_PREFIX + snapshot.updated_at,
+        base_ref=snapshot.base_ref,
     )
 
 
@@ -309,6 +313,7 @@ class Tracker:
                 newest_human=cached.newest_human,
                 own_head=cached.own_head,
                 own_head_since=cached.own_head_since,
+                base_ref=snapshot.base_ref,
             )
         result = fetch(snapshot)
         if stamp:

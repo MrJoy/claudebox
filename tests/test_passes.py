@@ -468,7 +468,9 @@ class ReviewToolsTest(unittest.TestCase):
 
     def test_every_pass_gets_the_allowlist(self):
         for sid in (None, "S1"):
-            self.assertEqual(self._tools(sid), list(passes.REVIEW_TOOLS))
+            # Spelled out: without Bash a pass cannot run gh or post anything.
+            self.assertEqual(self._tools(sid),
+                             ["Bash", "Read", "WebFetch", "WebSearch", "ToolSearch"])
 
     def test_tool_search_stays_in(self):
         # Without it Claude Code loads every MCP schema into the first request

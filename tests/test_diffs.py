@@ -103,13 +103,43 @@ class SameChangeTest(RepoCase):
         self.assertFalse(self.same(self.commit("chmod")))
 
     def test_a_base_merge_that_moves_the_context_is_the_same(self):
-        # The base edits a line inside the PR's hunk, so the diffs differ.
+        # The base edits a line inside the PR's hunk, so the diff's text differs.
         self.advance_base("line 27\n", "line twenty-seven\n")
         self.git("merge", "-q", "--no-edit", "main")
         new = self.git("rev-parse", "HEAD")
-        self.assertNotEqual(diffs.own_diff_id(self.dir, "main", self.old),
-                            diffs.own_diff_id(self.dir, "main", new))
         self.assertTrue(self.same(new))
+
+    def test_a_rebase_that_moves_the_context_is_the_same(self):
+        self.advance_base("line 27\n", "line twenty-seven\n")
+        self.git("rebase", "-q", "main")
+        self.assertTrue(self.same(self.git("rev-parse", "HEAD")))
+
+    def _twin_blocks(self):
+        """A PR that edits the second of two identical blocks."""
+        block = "".join(f"{c}\n" for c in "pqrsTuvw")
+        edited = block.replace("T", "X")
+        self.git("checkout", "-q", "main")
+        self.write("twin.txt", block * 2)
+        self.commit("twins")
+        self.publish()
+        self.git("checkout", "-q", "-B", "pr", "main")
+        self.write("twin.txt", block + edited)
+        self.old = self.commit("edit the second")
+        return edited + block
+
+    def test_a_change_moved_between_identical_blocks_is_not(self):
+        # Both diffs read the same but for their line numbers.
+        self.write("twin.txt", self._twin_blocks())
+        self.assertFalse(self.same(self.commit("edit the first instead")))
+
+    def test_a_change_moved_during_a_rebase_is_not(self):
+        moved = self._twin_blocks()
+        self.advance_base()
+        self.git("rebase", "-q", "main")
+        self.write("twin.txt", moved)
+        self.git("add", "-A")
+        self.git("commit", "-q", "--amend", "--no-edit")
+        self.assertFalse(self.same(self.git("rev-parse", "HEAD")))
 
     def test_several_base_merges_in_one_push_are_the_same(self):
         for n in (27, 33):

@@ -287,12 +287,15 @@ fingerprint differs from a recorded one only in `head_oid`, and moves the
 record to the new head when `diffs.same_change` says the author added nothing.
 `gate_holds` then sees equal fingerprints and stays the one definition of
 "unchanged". Each pair is judged against the head it last reviewed itself, so
-a persona that missed a real change on the way still runs. `same_change` has
-two proofs: every commit since is a merge of the base whose tree equals
-`git merge-tree`'s own result, or the PR's diff against its base is identical.
-The first exists because the second alone recognized 11 of 45 real base
-merges: the base only has to touch a line near the PR's. Both answer "changed"
-on any doubt. The core takes `same_diff` as a callable because it may not run a
+a persona that missed a real change on the way still runs. `same_change` lets
+`git merge-tree` merge the reviewed head into the new head's fork point and
+compares the result with the new head's tree. Don't go back to comparing diff
+text: ignoring hunk line numbers, which the base moves, hides a change moved
+between two identical blocks, and the text also differs whenever the base
+touches a line near the PR's (it recognized 11 of 45 real base merges). Any
+doubt is "changed". A PR retargeted since the review is never carried
+(`Signal.base_ref`, outside equality like `own_head`), because the old head was
+not reviewed against the new base. The core takes `same_diff` as a callable because it may not run a
 process. The restart hold asks it too, since a skipped merge leaves no comment
 naming the merged head.
 
@@ -381,10 +384,10 @@ was taken at; `gate_holds` holds the PR while the fingerprint is equal, and
 `note_signal` drops the entry the first time it differs, after which the
 PR's pairs run with no session, as on first sight. The hold is per PR, so a
 persona a limit cut before the restart waits for the PR to move like the
-rest. Two other changes made while the container was down do not lift it,
+rest. Three other changes made while the container was down do not lift it,
 because nothing on GitHub records them against claudebox's comments: a
-`PLAN_LABEL` added to a held PR, and a persona the operator added. Both wait
-for the next push or reply. It needs the gate: with `REVIEW_ON_CHANGE=0`
+`PLAN_LABEL` added to a held PR, a persona the operator added, and a new base
+branch, even with that base merged in. All wait for the next push or reply. It needs the gate: with `REVIEW_ON_CHANGE=0`
 there is no fingerprint and nothing holds.
 
 **`owed` runs ahead of the gate.** `pairs_to_run` checks what a group owes
@@ -657,8 +660,8 @@ All config is via environment variables (`.env.example` documents them). `AGENT`
 - `signals.Tracker` and `Supervisor.reviewed` must stay in memory. Persisting a
   fingerprint without persisting the session map would leave a fresh session
   that has never read the PR believing it had already reviewed it.
-- `Signal.own_head` and `own_head_since` are `compare=False`, and must
-  stay so. The gate compares `Signal`s, and every pass posts claudebox's own
+- `Signal.own_head`, `own_head_since` and `base_ref` are `compare=False`, and
+  must stay so. The gate compares `Signal`s, and every pass posts claudebox's own
   comments: a fingerprint that moved on them would re-review a PR after every
   pass. `signals.Tracker` rebuilds a cached `Signal` field by field, so a new
   field goes there too.

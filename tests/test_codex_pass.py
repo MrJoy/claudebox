@@ -71,7 +71,8 @@ class ArgvTest(unittest.TestCase):
         for sid in (None, "T1"):
             argv = codex_pass.build_argv(sid, "m", "P", "x")
             for setting in ("agents.enabled=false", "features.goals=false",
-                            "features.apps=false"):
+                            "features.sleep_tool=false", "features.image_generation=false",
+                            "features.apps=false", "features.plugins=false"):
                 i = argv.index(setting)
                 self.assertEqual(argv[i - 1], "-c")
                 self.assertLess(i, argv.index("--"))

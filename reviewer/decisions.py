@@ -157,8 +157,8 @@ class Decider:
             and self.state.reviewed.get(pair) == signal
         )
 
-    def rotate_if_idle(self, pair: Pair) -> bool:
-        """Drop a session too old to be worth resuming. True when it did.
+    def rotate_if_idle(self, pair: Pair) -> None:
+        """Drop a session too old to be worth resuming.
 
         A provider forgets a cached prompt after an hour or two, and resuming
         then re-reads the whole history at full price. Called only for a pair
@@ -167,15 +167,14 @@ class Decider:
         """
         used = self.state.session_used.get(pair)
         if self.session_max_idle <= 0 or used is None:
-            return False
+            return
         idle = self.clock() - used
         if idle < self.session_max_idle:
-            return False
+            return
         self.state.sessions.pop(pair, None)
         self.state.session_used.pop(pair, None)
         self.state.passes_done[pair] = 0
         log(f"session idle for {int(idle // 60)} minutes; starting a fresh one.", pair=pair)
-        return True
 
     def carry_unchanged_diff(
         self,
@@ -188,7 +187,9 @@ class Decider:
         For a base merge or a rebase: the head moved, and the PR's diff did
         not. Each pair is judged against the head it last reviewed itself, so
         one that missed a real change on the way still runs. Anything else
-        that moved, a comment or the mode, leaves the fingerprint alone.
+        that moved, a comment or the mode, leaves the fingerprint alone. So does
+        a PR retargeted since that review: what it changes is measured against
+        its base, and the old head was never reviewed against the new one.
         Returns a line for the log, or None.
         """
         if signal is None:
@@ -197,6 +198,7 @@ class Decider:
 
         def only_head(old: Optional["signals_mod.Signal"]) -> bool:
             return (old is not None and old != signal
+                    and old.base_ref == signal.base_ref
                     and replace(old, head_oid=signal.head_oid) == signal)
 
         held = state.held.get(pr)

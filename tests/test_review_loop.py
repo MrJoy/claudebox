@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from dataclasses import replace
 
 import _path  # noqa: F401
 
@@ -1651,6 +1652,56 @@ class CycleGateTest(unittest.TestCase):
             self.assertEqual(reviewed, expected)
             self.assertEqual("leaves its own diff as it was" in log, same)
         self.assertEqual(set(asked), {("develop", heads[0], heads[1])})
+
+    def test_a_hold_taken_at_launch_survives_a_base_merge(self):
+        # note_signal lifts a hold whose fingerprint moved, so main has to
+        # carry the fingerprint to the merged head before it asks.
+        stamps = [self._snap(age=7200).updated_at, self._snap(age=3600).updated_at]
+        heads = ["a" * 40, "b" * 40]
+        original = review_loop.diffs.same_change
+        self.addCleanup(setattr, review_loop.diffs, "same_change", original)
+        for same, expected in ((True, []), (False, [12])):
+            review_loop.diffs.same_change = lambda *a, same=same, **k: same
+            polls = iter(range(2))
+
+            class Moving(list):
+                def __iter__(inner):
+                    n = next(polls)
+                    return iter([gh.PRSnapshot(12, "code", heads[n], stamps[n],
+                                               base_ref="main")])
+
+            def covered(snap):
+                return signals.Signal(snap.head_oid, snap.mode, "", own_head=heads[0],
+                                      own_head_since="t2", base_ref=snap.base_ref)
+            _, reviewed, log = self._cycle(Moving([1]), make_signal=covered, MAX_CYCLES="2")
+            self.assertIn("holding it until a push or a reply", log)
+            self.assertEqual(reviewed, expected)
+            self.assertEqual("activity since the restart hold" in log, not same)
+
+    def test_a_restart_holds_a_pr_whose_new_head_is_a_base_merge(self):
+        original = review_loop.diffs.same_change
+        self.addCleanup(setattr, review_loop.diffs, "same_change", original)
+        snap = gh.PRSnapshot(12, "code", "b" * 40, self._snap().updated_at, base_ref="main")
+        for same, expected in ((True, []), (False, [12])):
+            review_loop.diffs.same_change = lambda *a, same=same, **k: same
+            _, reviewed, _ = self._cycle([snap], make_signal=lambda s: signals.Signal(
+                s.head_oid, s.mode, "", own_head="a" * 40, own_head_since="t2"))
+            self.assertEqual(reviewed, expected)
+
+    def test_the_idle_limit_reaches_the_supervisor(self):
+        seen = []
+        original = review_loop.Supervisor.__init__
+
+        def spy(inner, *args, **kwargs):
+            original(inner, *args, **kwargs)
+            seen.append(inner.decider.session_max_idle)
+        self.addCleanup(setattr, review_loop.Supervisor, "__init__", original)
+        review_loop.Supervisor.__init__ = spy
+        # The docs promise two hours to an operator who sets nothing.
+        self._cycle([self._snap()])
+        self._cycle([self._snap()], SESSION_MAX_IDLE_SECONDS="60")
+        self._cycle([self._snap()], SESSION_MAX_IDLE_SECONDS="0")
+        self.assertEqual(seen, [7200, 60, 0])
 
     def test_main_with_the_gate_off_never_holds(self):
         snap = gh.PRSnapshot(12, "code", "abcdef1234", self._snap().updated_at)
@@ -3558,6 +3609,21 @@ class CarryUnchangedDiffTest(unittest.TestCase):
         self.assertIsNone(s.carry_unchanged_diff(
             12, spoke, lambda a, b: self.fail("no need to diff")))
         self.assertEqual(s.pairs_to_run(self.GROUP, spoke), [self.RT, self.SG])
+
+    def test_a_retargeted_pr_is_reviewed(self):
+        # Merging the new base adds nothing to the old head, and the PR's diff
+        # against that base still holds commits nobody reviewed.
+        was = replace(self.OLD, base_ref="main")
+        now = replace(self.NEW, base_ref="release")
+        s = self._reviewed(rt=was, sg=was)
+        s.held[12] = was
+        self.assertIsNone(s.carry_unchanged_diff(
+            12, now, lambda a, b: self.fail("no need to diff")))
+        self.assertEqual(s.pairs_to_run(self.GROUP, now), [self.RT, self.SG])
+
+    def test_a_retarget_alone_is_not_a_change(self):
+        s = self._reviewed(rt=replace(self.OLD, base_ref="main"))
+        self.assertEqual(s.pairs_to_run(self.GROUP, replace(self.OLD, base_ref="release")), [])
 
     def test_an_unmoved_or_unread_pr_costs_no_git(self):
         s = self._reviewed()
