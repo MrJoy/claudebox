@@ -32,7 +32,26 @@ changes.
   uncached tokens. Another 30 base merges carried conflict fixes and are still
   reviewed.
 - Tools a review never uses are off in all three agents.
+- kindex offers five tools where it offered eighteen, and its server's guide no
+  longer reaches the model. The five made 10,208 of 10,256 kindex calls in 1,680
+  passes. See the table below.
 - Every pass logs its token use, which is how to judge anything tried below.
+
+What each agent sends about kindex, measured on 2026-12-29 with the image's CLIs
+against a local fake API (claude 2.1.358, codex-cli 0.162.1, dsh 0.3.0-rc.2,
+kindex 0.55.0), in characters of JSON:
+
+| Agent | Tools offered | Tool definitions | Guide in the prompt | First request |
+|---|---|---|---|---|
+| dsh | 18, now 5 | 12,725, now 5,465 | whole, now none | 27,367, now 15,213 |
+| Claude Code, tool search | 18, now 5 | names only | first 4,100 characters or so, now none | 22,889, now 18,171 |
+| Claude Code, no tool search | 18, now 5 | 12,149, now 5,305 | the same, now none | 34,663, now 23,421 |
+| Codex | 18, now 5 | none up front | none up front | 44,138, unchanged |
+
+Codex hands a pass its MCP tools when it asks for them, with the guide joined to
+each description: 94,676 characters for all eighteen, now 4,198 for the five.
+These requests carried a one-word persona, so the totals are only good for
+comparing before with after.
 
 ## Candidates
 

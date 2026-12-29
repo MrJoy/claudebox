@@ -1,7 +1,8 @@
 # kindex and Linear under AGENT=codex
 
 Status: design, approved in conversation 2026-10-16. Amends the non-goals of
-`2026-10-16-codex-agent-design.md`.
+`2026-10-16-codex-agent-design.md`. Since 2026-12-29 kindex runs behind
+`reviewer/mcp_filter.py` here too, which replaced `enabled_tools`.
 
 ## Intent
 

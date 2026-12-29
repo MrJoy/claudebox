@@ -6,8 +6,9 @@ shell could read them (spec measurements 3 to 5), so this same file is also
 what Codex executes:
 
   codex_mcp.py kindex DIR KIN_MCP    the kindex stdio server command. Reads
-                                     DIR/voyage.key, then execs kin-mcp with
-                                     the key in kin-mcp's environment only.
+                                     DIR/voyage.key, then execs mcp_filter.py
+                                     in front of kin-mcp, with the key in the
+                                     environment of those two only.
   codex_mcp.py linear-headers DIR    Linear's http_headers_helper. Prints the
                                      Authorization header JSON from
                                      DIR/linear.key.
@@ -31,10 +32,10 @@ from typing import List
 
 import codex_pass
 import graph_snapshot
-import kindex_tools
 from common import ConfigError
 
 LINEAR_URL = "https://mcp.linear.app/mcp"
+MCP_FILTER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcp_filter.py")
 LINEAR_KEY_FILE = "linear.key"
 VOYAGE_KEY_FILE = "voyage.key"
 
@@ -49,8 +50,6 @@ def build_args(mcp_dir: str, kindex: bool, linear: bool, kin_mcp_bin: str,
             "mcp_servers.kindex.command=" + codex_pass.toml_string(python),
             "mcp_servers.kindex.args=" + codex_pass.toml_array(
                 [helper, "kindex", mcp_dir, kin_mcp_bin]),
-            "mcp_servers.kindex.enabled_tools=" + codex_pass.toml_array(
-                sorted(kindex_tools.READ_TOOLS)),
             "mcp_servers.kindex.required=true",
         ]
     if linear:
@@ -98,7 +97,7 @@ def _kindex(mcp_dir: str, kin_mcp: str) -> int:
     voyage = _read_key(mcp_dir, VOYAGE_KEY_FILE)
     if voyage:
         env["VOYAGE_API_KEY"] = voyage
-    os.execve(kin_mcp, [kin_mcp], env)
+    os.execve(sys.executable, [sys.executable, MCP_FILTER, kin_mcp], env)
     return 1  # execve returns only by raising; here for the type checker
 
 

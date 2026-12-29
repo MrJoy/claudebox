@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -11,7 +12,7 @@ import _path  # noqa: F401
 import codex_mcp
 import codex_pass
 import graph_snapshot
-import kindex_tools
+import mcp_filter
 from common import ConfigError
 
 try:
@@ -37,8 +38,8 @@ class BuildArgsTest(unittest.TestCase):
         self.assertEqual(f["mcp_servers.kindex.command"], '"/usr/bin/python3"')
         self.assertEqual(f["mcp_servers.kindex.args"],
                          codex_pass.toml_array(["/h.py", "kindex", "/d", "/opt/kindex/bin/kin-mcp"]))
-        self.assertEqual(f["mcp_servers.kindex.enabled_tools"],
-                         codex_pass.toml_array(sorted(kindex_tools.READ_TOOLS)))
+        # mcp_filter.py is the one allowlist; see KindexWrapperTest.
+        self.assertNotIn("mcp_servers.kindex.enabled_tools", f)
         self.assertEqual(f["mcp_servers.kindex.required"], "true")
         self.assertFalse(any(k.startswith("mcp_servers.linear") for k in f))
 
@@ -139,16 +140,18 @@ class KindexWrapperTest(KeyDirTest):
                 codex_mcp.main(["kindex", self.dir.name, "/opt/kin-mcp"])
         return calls[0]
 
-    def test_execs_kin_mcp_with_the_container_profile(self):
+    def test_execs_the_filter_in_front_of_kin_mcp_with_the_container_profile(self):
         path, argv, env = self.run_exec()
-        self.assertEqual(path, "/opt/kin-mcp")
-        self.assertEqual(argv, ["/opt/kin-mcp"])
+        self.assertEqual(path, sys.executable)
+        self.assertEqual(argv, [sys.executable, codex_mcp.MCP_FILTER, "/opt/kin-mcp"])
+        self.assertTrue(os.path.samefile(codex_mcp.MCP_FILTER, mcp_filter.__file__))
         self.assertEqual(env["KIN_PROFILE"], graph_snapshot.CONTAINER_PROFILE)
 
     def test_voyage_key_from_the_file(self):
-        self.write("voyage.key", "v\n")
-        _, _, env = self.run_exec()
-        self.assertEqual(env["VOYAGE_API_KEY"], "v")
+        self.write("voyage.key", "v-key\n")
+        _, argv, env = self.run_exec()
+        self.assertEqual(env["VOYAGE_API_KEY"], "v-key")
+        self.assertNotIn("v-key", " ".join(argv))
 
     def test_no_voyage_key_without_the_file(self):
         _, _, env = self.run_exec({"VOYAGE_API_KEY": "leaked"})

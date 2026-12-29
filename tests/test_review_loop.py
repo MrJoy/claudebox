@@ -2106,8 +2106,8 @@ class McpArgsTest(unittest.TestCase):
 
 
 class KindexWiringTest(unittest.TestCase):
-    """main() takes the first snapshot before any cycle, denies the write tools,
-    and refreshes between cycles without letting a failed refresh stop reviews."""
+    """main() takes the first snapshot before any cycle, and refreshes between
+    cycles without letting a failed refresh stop reviews."""
 
     def _env(self, **extra):
         src = tempfile.mkdtemp()
@@ -2118,9 +2118,6 @@ class KindexWiringTest(unittest.TestCase):
         conn.close()
         home = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, home, ignore_errors=True)
-        tools = os.path.join(home, "tools.txt")
-        with open(tools, "w") as fh:
-            fh.write("add\nsearch\n")
         mcp = os.path.join(home, "mcp.json")
         with open(mcp, "w") as fh:
             fh.write("{}")
@@ -2130,7 +2127,7 @@ class KindexWiringTest(unittest.TestCase):
             WORK_REPO=scratch_repo(self), REVIEW_MODEL="m", MAX_CYCLES="1",
             PERSONAS="red_team", MCP_CONFIG_FILE=mcp,
             KINDEX_ENABLED="1", KINDEX_SRC=src, KINDEX_DATA_DIR=self.data_dir,
-            KINDEX_PYTHON="/usr/bin/true", KINDEX_TOOLS_FILE=tools,
+            KINDEX_PYTHON="/usr/bin/true",
         )
         env.update(extra)
         return env
@@ -2172,12 +2169,11 @@ class KindexWiringTest(unittest.TestCase):
                 rc = exc.code
         return rc, out.getvalue(), err.getvalue(), captured
 
-    def test_the_write_tools_are_denied_behind_the_config(self):
+    def test_claude_gets_the_config_and_no_deny_list(self):
+        # The filter is mcp_filter.py's job, and mcp.json is what names it.
         _, _, _, captured = self._main(self._env())
-        self.assertEqual(captured["mcp_args"], [
-            "--strict-mcp-config", "--mcp-config", self.mcp,
-            "--disallowedTools", "mcp__kindex__add",
-        ])
+        self.assertEqual(captured["mcp_args"],
+                         ["--strict-mcp-config", "--mcp-config", self.mcp])
 
     def test_the_first_snapshot_exists_before_the_first_pass(self):
         self._main(self._env())
@@ -2238,9 +2234,7 @@ class KindexWiringTest(unittest.TestCase):
         self.assertIn("CODEX_MCP_DIR", err)
         self.assertIsNone(captured["mcp_args"])
 
-    def test_main_dsh_passes_the_mcp_patch_and_no_deny_list(self):
-        # kindex's allowlist is mcp_filter.py's job under dsh, so neither
-        # Claude's flags nor its deny list may reach a dsh argv.
+    def test_main_dsh_passes_the_mcp_patch_and_none_of_claudes_flags(self):
         env = self._env(AGENT="dsh")
         patch = os.path.join(os.path.dirname(self.mcp), "dsh-mcp.patch.yml")
         with open(patch, "w") as fh:

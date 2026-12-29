@@ -834,7 +834,8 @@ cycle "codex: kindex is a required server, and the Voyage key stays in its file"
   -- CALLS:2 LOG:"kindex MCP enabled" LOG:"kindex vector search enabled" NOLOG:"voy_secret" \
      NOLOG:"VOYAGE_API_KEY is set but kindex is not enabled" \
      ARGV:1:"mcp_servers.kindex.required=true" ARGV:2:"mcp_servers.kindex.required=true" \
-     ARGV:1:"mcp_servers.kindex.enabled_tools" ARGV:1:"/opt/kindex/bin/kin-mcp" \
+     ARGV:1:'codex_mcp.py", "kindex", ' ARGV:1:"/opt/kindex/bin/kin-mcp" \
+     NOARGV:1:"mcp_servers.kindex.enabled_tools" \
      NOARGV:1:"mcp_servers.linear" NOARGV:1:"voy_secret" NOARGV:2:"voy_secret" \
      ENV:1:VOYAGE_API_KEY="<unset>" ENV:2:VOYAGE_API_KEY="<unset>" ENV:1:LINEAR_ENABLED="<unset>" \
      ARGV:1:"kindex knowledge graph" \
