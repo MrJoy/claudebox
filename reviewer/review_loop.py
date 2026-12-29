@@ -26,6 +26,7 @@ from typing import Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence,
 
 import codex_mcp
 import codex_pass
+import diffs
 import dsh_pass
 import gh
 import graph_snapshot
@@ -314,6 +315,11 @@ def _required(env: Mapping[str, str], name: str) -> str:
 # so the cap is a backstop rather than the thing that ends a review.
 DEFAULT_PLAN_MAX_ROUNDS = 4
 
+# How long a session may sit before its pair starts a fresh one. Measured on
+# Ollama Cloud: the prompt cache was gone for 3% of resumes inside half an hour,
+# about half between one and one and a half, and 95% past two hours.
+DEFAULT_SESSION_MAX_IDLE_SECONDS = 7200
+
 
 def _positive_int(env: Mapping[str, str], name: str, default: int) -> int:
     raw = env.get(name, "").strip()
@@ -426,6 +432,8 @@ class Supervisor:
         agent: str = "claude",
         own_comments: Optional[Callable[[int], Optional["gh.OwnComments"]]] = None,
         post_no_findings: Optional[Callable[[int, str], bool]] = None,
+        session_max_idle: int = 0,
+        clock: Callable[[], float] = time.time,
     ):
         self.agent = agent
         # The supervisor's one comment. Both or neither: with either missing,
@@ -447,6 +455,8 @@ class Supervisor:
             persona_phases=dict(persona_phases or {}),
             max_passes_per_session=max_passes_per_session,
             plan_max_rounds=plan_max_rounds,
+            session_max_idle=session_max_idle,
+            clock=clock,
         )
 
     # Configuration the Decider holds.
@@ -481,8 +491,21 @@ class Supervisor:
     def held(self):
         return self.state.held
 
-    def note_signal(self, pr: int, signal: Optional["signals_mod.Signal"]) -> Optional[str]:
-        return self.decider.note_signal(pr, signal)
+    def note_signal(
+        self,
+        pr: int,
+        signal: Optional["signals_mod.Signal"],
+        same_diff: Optional[Callable[[str, str], bool]] = None,
+    ) -> Optional[str]:
+        return self.decider.note_signal(pr, signal, same_diff)
+
+    def carry_unchanged_diff(
+        self,
+        pr: int,
+        signal: Optional["signals_mod.Signal"],
+        same_diff: Callable[[str, str], bool],
+    ) -> Optional[str]:
+        return self.decider.carry_unchanged_diff(pr, signal, same_diff)
 
     @property
     def owed(self) -> Set[Pair]:
@@ -717,6 +740,8 @@ class Supervisor:
                 )
                 reason = signals_mod.change_reason(prior, signal) or "no session"
                 log(f"PR #{group.pr} [{group.mode}]: {reason}.")
+            for pair in to_run:
+                self.decider.rotate_if_idle(pair)
             before = self._before_round(group, to_run)
             results = self.run_group(group, to_run)
 
@@ -887,6 +912,7 @@ def preflight(env: Mapping[str, str]) -> Tuple[str, Dict[str, List[personas_mod.
     # allowed to touch.
     _positive_int(env, "SETTLE_SECONDS", 30)
     _positive_int(env, "PLAN_MAX_ROUNDS", DEFAULT_PLAN_MAX_ROUNDS)
+    _positive_int(env, "SESSION_MAX_IDLE_SECONDS", DEFAULT_SESSION_MAX_IDLE_SECONDS)
     return selector, resolved
 
 
@@ -939,6 +965,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         backoff = _positive_int(env, "LIMIT_BACKOFF_SECONDS", 1800)
         max_passes = _positive_int(env, "MAX_PASSES_PER_SESSION", 0)
         plan_max_rounds = _positive_int(env, "PLAN_MAX_ROUNDS", DEFAULT_PLAN_MAX_ROUNDS)
+        session_max_idle = _positive_int(
+            env, "SESSION_MAX_IDLE_SECONDS", DEFAULT_SESSION_MAX_IDLE_SECONDS)
         review_model = _required(env, "REVIEW_MODEL")
         work_repo = _required(env, "WORK_REPO")
         notice = repo_config.local_mode_notice(work_repo)
@@ -1052,6 +1080,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         own_comments=lambda n: gh.own_comments(n, env, run=subprocess.run),
         post_no_findings=lambda n, head: gh.post_no_findings(
             n, head, env, run=subprocess.run),
+        session_max_idle=session_max_idle,
     )
     tracker = signals_mod.Tracker()
 
@@ -1147,9 +1176,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                             "skipping it.")
                 if sig is not None:
                     signals_by_pr[snap.number] = sig
-                held_line = supervisor.note_signal(snap.number, sig)
-                if held_line:
-                    log(held_line)
+
+                def _same_diff(old, new, base=snap.base_ref):
+                    return diffs.same_change(work_repo, base, old, new,
+                                               run=subprocess.run)
+                for line in (
+                    supervisor.carry_unchanged_diff(snap.number, sig, _same_diff),
+                    supervisor.note_signal(snap.number, sig, _same_diff),
+                ):
+                    if line:
+                        log(line)
 
         groups = supervisor.build_groups([(s.number, s.mode) for s in snapshots])
         skipped = [

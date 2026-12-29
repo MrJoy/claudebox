@@ -27,6 +27,15 @@ class StateStore(ABC):
 
     @property
     @abstractmethod
+    def session_used(self) -> MutableMapping[Pair, float]:
+        """When each pair's session last finished a pass, in epoch seconds.
+
+        Absent for a session a limit cut: it may have posted part of a round,
+        so it is resumed however long the limit lasts.
+        """
+
+    @property
+    @abstractmethod
     def passes_done(self) -> MutableMapping[Pair, int]:
         """Completed passes in the pair's current session."""
 
@@ -105,6 +114,7 @@ class MemoryStateStore(StateStore):
 
     def __init__(self) -> None:
         self._sessions: Dict[Pair, str] = {}
+        self._session_used: Dict[Pair, float] = {}
         self._passes_done: Dict[Pair, int] = {}
         self._rounds: Dict[Pair, int] = {}
         self._reviewed: Dict[Pair, signals_mod.Signal] = {}
@@ -116,6 +126,10 @@ class MemoryStateStore(StateStore):
     @property
     def sessions(self) -> Dict[Pair, str]:
         return self._sessions
+
+    @property
+    def session_used(self) -> Dict[Pair, float]:
+        return self._session_used
 
     @property
     def passes_done(self) -> Dict[Pair, int]:

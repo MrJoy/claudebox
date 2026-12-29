@@ -13,7 +13,7 @@ outlives a cycle lives on Supervisor.
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Dict, Iterable, Mapping, Optional, Tuple
+from typing import Callable, Dict, Iterable, Mapping, Optional, Tuple
 
 # Comments claudebox posts carry this, because personas/*/_shared.md tells every
 # persona to sign its findings with it. Author login is deliberately NOT
@@ -54,6 +54,9 @@ class Signal:
     # claudebox's first comment of the round on own_head (see covered_head).
     # A human comment after it may have landed mid-round.
     own_head_since: str = field(default="", compare=False)
+    # The branch the PR merged into when this was taken. Outside equality because
+    # editing the base branch alone does not buy a review.
+    base_ref: str = field(default="", compare=False)
 
 
 def is_own(body: Optional[str]) -> bool:
@@ -140,7 +143,9 @@ def no_findings_head(body: Optional[str]) -> str:
     return match.group(1) if match else ""
 
 
-def held_at_launch(sig: Optional[Signal]) -> bool:
+def held_at_launch(
+    sig: Optional[Signal], same_diff: Optional[Callable[[str, str], bool]] = None
+) -> bool:
     """True when claudebox already covered this PR's head and nobody spoke since.
 
     Asked once per PR, the first time a process sees it. The commit comes off
@@ -153,6 +158,10 @@ def held_at_launch(sig: Optional[Signal]) -> bool:
     It trusts the marker as the change gate does: a comment anyone signs
     -claudebox counts as claudebox's, and so does a human's that mentions it in
     prose. Either can hold a PR until its next push or unsigned comment.
+
+    `same_diff` says whether two heads make the same change to the base. A
+    base merge claudebox skipped leaves no comment naming the merged head, so
+    without it a restart would review the whole PR over that merge.
     """
     if sig is None or is_degraded(sig):
         return False
@@ -163,7 +172,9 @@ def held_at_launch(sig: Optional[Signal]) -> bool:
     # personas posted after the reply.
     if sig.newest_human and sig.newest_human >= sig.own_head_since:
         return False
-    return sig.head_oid.startswith(sig.own_head)
+    if sig.head_oid.startswith(sig.own_head):
+        return True
+    return same_diff is not None and same_diff(sig.own_head, sig.head_oid)
 
 
 def _epoch(stamp: str) -> float:
@@ -235,6 +246,7 @@ def degraded(snapshot) -> Optional[Signal]:
         head_oid=snapshot.head_oid,
         mode=snapshot.mode,
         newest_human=_DEGRADED_PREFIX + snapshot.updated_at,
+        base_ref=snapshot.base_ref,
     )
 
 
@@ -301,6 +313,7 @@ class Tracker:
                 newest_human=cached.newest_human,
                 own_head=cached.own_head,
                 own_head_since=cached.own_head_since,
+                base_ref=snapshot.base_ref,
             )
         result = fetch(snapshot)
         if stamp:

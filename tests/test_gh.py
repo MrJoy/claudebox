@@ -225,6 +225,12 @@ class PrModesTest(unittest.TestCase):
         payload = [{"number": 12, "labels": [{"color": "f00"}]}]
         self.assertEqual(gh.pr_modes(payload, "plan"), [snap(12, "code")])
 
+    def test_the_base_branch_rides_along(self):
+        payload = [{"number": 12, "labels": [], "baseRefName": "develop"},
+                   {"number": 13, "labels": []}, {"number": 14, "baseRefName": None}]
+        self.assertEqual([s.base_ref for s in gh.pr_modes(payload, "plan")],
+                         ["develop", "", ""])
+
     def test_head_and_update_time_ride_along(self):
         payload = [{"number": 12, "labels": [], "headRefOid": "abc123",
                      "updatedAt": "2026-08-31T12:00:00Z"}]
@@ -253,14 +259,14 @@ class SnapshotTest(unittest.TestCase):
     def test_stage_one_asks_for_the_new_fields(self):
         run = runner(Result(0, "[]"))
         gh.enumerate_candidate_prs("all", dict(self.ENV, PR_ALL="1"), run=run)
-        self.assertIn("number,labels,headRefOid,updatedAt", run.calls[0])
+        self.assertIn("number,labels,headRefOid,updatedAt,baseRefName", run.calls[0])
 
     def test_ids_selector_asks_for_the_new_fields(self):
         run = runner(Result(0, json.dumps(
             {"number": 12, "labels": [], "headRefOid": "abc123",
              "updatedAt": "2026-08-31T12:00:00Z"})))
         gh.enumerate_candidate_prs("ids", dict(self.ENV, PR_IDS="12"), run=run)
-        self.assertIn("number,labels,headRefOid,updatedAt", run.calls[0])
+        self.assertIn("number,labels,headRefOid,updatedAt,baseRefName", run.calls[0])
 
     def test_missing_fields_become_empty_strings(self):
         # A gh that answers without them must not crash the cycle; an empty
@@ -281,7 +287,7 @@ class EnumerateTest(unittest.TestCase):
         self.assertEqual(got, [snap(12, "code")])
         self.assertEqual(len(run.calls), 1)
         self.assertIn("--json", run.calls[0])
-        self.assertIn("number,labels,headRefOid,updatedAt", run.calls[0])
+        self.assertIn("number,labels,headRefOid,updatedAt,baseRefName", run.calls[0])
 
     def test_list_order_is_kept_by_default(self):
         run = runner(Result(0, json.dumps([{"number": n, "labels": []} for n in (30, 12, 21)])))
@@ -444,7 +450,7 @@ class EnumerateTest(unittest.TestCase):
         self.assertNotIn("--author", argv)
         self.assertNotIn("--search", argv)
         self.assertIn("--state", argv)
-        self.assertIn("number,labels,headRefOid,updatedAt,author", argv)
+        self.assertIn("number,labels,headRefOid,updatedAt,baseRefName,author", argv)
         self.assertEqual(len(run.calls), 1)
 
     def test_author_match_is_case_insensitive(self):
@@ -492,7 +498,7 @@ class EnumerateTest(unittest.TestCase):
         )
         self.assertEqual(got, [snap(13, "code")])
         self.assertNotIn("--search", run.calls[0])
-        self.assertIn("number,labels,headRefOid,updatedAt,author,createdAt", run.calls[0])
+        self.assertIn("number,labels,headRefOid,updatedAt,baseRefName,author,createdAt", run.calls[0])
 
     def test_author_with_new_without_a_baseline_is_a_config_error(self):
         # Asserts the message, not just the type: an enumerate_candidate_prs
@@ -519,7 +525,7 @@ class EnumerateTest(unittest.TestCase):
         self.assertEqual(len(run.calls), 1)
         self.assertIn("--search", run.calls[0])
         self.assertIn("is:open created:>2026-09-16T10:00:00Z", run.calls[0])
-        self.assertIn("number,labels,headRefOid,updatedAt", run.calls[0])
+        self.assertIn("number,labels,headRefOid,updatedAt,baseRefName", run.calls[0])
 
     def test_assignee_with_new_keeps_only_prs_created_after_the_baseline(self):
         # Filtered client-side, like the assignee match, so it stays off the
@@ -541,7 +547,7 @@ class EnumerateTest(unittest.TestCase):
         )
         self.assertEqual(got, [snap(13, "code")])
         self.assertNotIn("--search", run.calls[0])
-        self.assertIn("number,labels,headRefOid,updatedAt,assignees,createdAt", run.calls[0])
+        self.assertIn("number,labels,headRefOid,updatedAt,baseRefName,assignees,createdAt", run.calls[0])
 
     def test_assignee_with_new_without_a_baseline_is_a_config_error(self):
         run = runner(Result(0, "[]"))
@@ -567,7 +573,7 @@ def enumerate_log(selector, env, run):
 
 class SkipDraftsTest(unittest.TestCase):
     ENV = {"GITHUB_REPOSITORY": "owner/repo", "PLAN_LABEL": "plan"}
-    FIELDS = "number,labels,headRefOid,updatedAt"
+    FIELDS = "number,labels,headRefOid,updatedAt,baseRefName"
 
     def list_of(self, *drafts):
         return json.dumps([{"number": n, "labels": [], "isDraft": d} for n, d in drafts])
@@ -715,7 +721,11 @@ class PRSignalTest(unittest.TestCase):
     def setUp(self):
         self.SNAP = gh.PRSnapshot(
             number=12, mode="code", head_oid="abc123",
-            updated_at="2026-08-31T12:00:00Z")
+            updated_at="2026-08-31T12:00:00Z", base_ref="develop")
+
+    def test_the_fingerprint_records_the_base(self):
+        run = runner(Result(0, '{"comments": [], "reviews": []}'), Result(0, "[]"))
+        self.assertEqual(gh.pr_signal(self.SNAP, self.ENV, run=run).base_ref, "develop")
 
     def test_unsigned_conversation_comment_sets_newest_human(self):
         view = json.dumps({

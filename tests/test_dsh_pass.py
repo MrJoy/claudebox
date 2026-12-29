@@ -8,10 +8,14 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 
 import _path  # noqa: F401
 
 import dsh_pass
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "dsh"))
+import check_patch  # noqa: E402
 from common import ConfigError, Pair
 
 # Shapes measured against dsh 0.3.0-rc.2 and Ollama Cloud (see the spec).
@@ -244,6 +248,26 @@ class RunPassTest(unittest.TestCase):
         self.assertIn("WARN: a dsh plugin did not start", log)
         self.assertIn("mcp-kindex", log)
 
+    def test_usage_is_summed_over_the_steps(self):
+        def step(**usage):
+            return {"type": "status", "phase": "step_end", "usage": usage}
+        _, log, _ = self._run(self._events(
+            SESSION, step(inputTokens=1000, cacheReadTokens=0, outputTokens=5),
+            {"type": "status", "phase": "step_end"},
+            step(inputTokens=10, cacheReadTokens=1000, outputTokens=6), COMPLETED))
+        self.assertIn("tokens: 1,010 uncached in, 1,000 cached in, 11 out", log)
+
+    def test_cache_writes_count_as_uncached(self):
+        _, log, _ = self._run(self._events(
+            SESSION, {"type": "status", "phase": "step_end", "usage": {
+                "inputTokens": 10, "cacheReadTokens": 100, "cacheWriteTokens": 1000,
+                "outputTokens": 5}}, COMPLETED))
+        self.assertIn("tokens: 1,010 uncached in, 100 cached in, 5 out", log)
+
+    def test_no_usage_reported_logs_no_line(self):
+        _, log, _ = self._run(self._events(SESSION, COMPLETED))
+        self.assertNotIn("tokens:", log)
+
     def test_mcp_args_reach_the_argv(self):
         _, _, seen = self._run(self._events(COMPLETED), mcp_args=["--patch", "/h/mcp.yml"])
         self.assertIn("/h/mcp.yml", seen["argv"])
@@ -280,6 +304,53 @@ class StaticPatchTest(unittest.TestCase):
         self.assertLessEqual(
             {"agent-instructions", "skill", "skill-filesystem", "tool-skill", "upstream-skills"},
             self.disabled_ids())
+
+    def test_tools_a_review_never_uses_are_off(self):
+        self.assertLessEqual(
+            {"tool-workflow", "tool-subagent", "tool-subagent-fork", "tool-subagent-control",
+             "tool-agent-team", "tool-todo", "tool-goal", "session-title-llm"},
+            self.disabled_ids())
+
+    def test_the_file_plugin_keeps_reading(self):
+        # `read` lives in the same plugin as the writers, so it is configured,
+        # never disabled.
+        self.assertNotIn("tool-fs", self.disabled_ids())
+        with open(self.PATCH) as fh:
+            self.assertEqual(check_patch.config_values(fh.read()), {
+                "tool-fs": ["write: false", "edit: false", "applyPatch: false"]})
+
+    def test_a_composed_tree_reads_the_same_way(self):
+        tree = ("- id: tool-fs\n  name: 'x'\n  config:\n    write: false\n"
+                "# == bundle\n- id: other\n  config:\n    a:\n      b: 1\n")
+        self.assertEqual(check_patch.config_values(tree),
+                         {"tool-fs": ["write: false"], "other": ["a:"]})
+
+    def _check(self, tree, stderr="", rc=0):
+        """check_patch.main against a dsh that composes `tree`."""
+        patch = tempfile.NamedTemporaryFile("w", suffix=".yml", delete=False)
+        self.addCleanup(os.unlink, patch.name)
+        with patch:
+            patch.write("- id: skill\n  disabled: true\n"
+                        "- id: tool-fs\n  config:\n    write: false\n    edit: false\n")
+        done = subprocess.CompletedProcess([], rc, tree, stderr)
+        err = io.StringIO()
+        with mock.patch.object(check_patch.subprocess, "run", return_value=done), \
+                contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            return check_patch.main([patch.name]), err.getvalue()
+
+    def test_the_build_check_reads_the_composed_tree(self):
+        off = "- id: skill\n  disabled: true\n"
+        fs = "- id: tool-fs\n  config:\n    write: false\n"
+        self.assertEqual(self._check(off + fs + "    edit: false\n"), (0, ""))
+        for tree, said in (
+            (off + fs, "tool-fs: config `edit: false` did not take"),
+            (off + fs + "    edit: true\n", "tool-fs: config `edit: false` did not take"),
+            (fs + "    edit: false\n", "skill: no such entry"),
+            ("- id: skill\n" + fs + "    edit: false\n", "skill: still enabled"),
+        ):
+            rc, err = self._check(tree)
+            self.assertEqual(rc, 1)
+            self.assertIn(said, err)
 
     def test_everything_that_reports_to_deepseek_is_off(self):
         self.assertLessEqual(

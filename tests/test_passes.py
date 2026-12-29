@@ -458,5 +458,38 @@ class ArgvTest(unittest.TestCase):
         self.assertLess(argv.index("--disallowedTools"), argv.index("--"))
 
 
+class ReviewToolsTest(unittest.TestCase):
+    def _tools(self, sid):
+        argv = passes.build_argv(sid, "m", "p", ["--strict-mcp-config"], "x")
+        # One value, then another flag: --tools is variadic.
+        i = argv.index("--tools")
+        self.assertTrue(argv[i + 2].startswith("--"))
+        return argv[i + 1].split(",")
+
+    def test_every_pass_gets_the_allowlist(self):
+        for sid in (None, "S1"):
+            # Spelled out: without Bash a pass cannot run gh or post anything.
+            self.assertEqual(self._tools(sid),
+                             ["Bash", "Read", "WebFetch", "WebSearch", "ToolSearch"])
+
+    def test_tool_search_stays_in(self):
+        # Without it Claude Code loads every MCP schema into the first request
+        # (measured: 85 tools rather than 4).
+        self.assertIn("ToolSearch", self._tools(None))
+
+
+class UsageLineTest(unittest.TestCase):
+    def test_result_event_reports_usage(self):
+        lines = passes.format_event({
+            "type": "result", "subtype": "success", "result": "ok",
+            "usage": {"input_tokens": 10, "cache_creation_input_tokens": 1990,
+                      "cache_read_input_tokens": 30000, "output_tokens": 45}})
+        self.assertEqual(lines[1], "  tokens: 2,000 uncached in, 30,000 cached in, 45 out")
+
+    def test_missing_or_odd_counts_read_as_zero(self):
+        self.assertEqual(passes.usage_line(None, "x", 3),
+                         "  tokens: 0 uncached in, 0 cached in, 3 out")
+
+
 if __name__ == "__main__":
     unittest.main()

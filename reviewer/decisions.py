@@ -8,8 +8,9 @@ clone lock and the poll loop all stay in review_loop.py, which is local mode's
 runner; a remote runner reaches the same decisions through this module.
 """
 
-from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+import time
+from dataclasses import dataclass, replace
+from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 import prompts as prompts_mod
 import signals as signals_mod
@@ -47,6 +48,8 @@ class Decider:
         persona_phases: Dict[Tuple[str, str], int],
         max_passes_per_session: int,
         plan_max_rounds: int,
+        session_max_idle: int = 0,
+        clock: Callable[[], float] = time.time,
     ):
         self.state = state
         self.personas = personas
@@ -58,6 +61,9 @@ class Decider:
         self.max_passes_per_session = max_passes_per_session
         # PLAN_MAX_ROUNDS, the backstop behind the plan ladder. 0 is no cap.
         self.plan_max_rounds = plan_max_rounds
+        # SESSION_MAX_IDLE_SECONDS. 0 resumes a session however old it is.
+        self.session_max_idle = session_max_idle
+        self.clock = clock
 
     def build_groups(self, candidates: Sequence[Tuple[int, str]]) -> List[Group]:
         return [
@@ -83,7 +89,15 @@ class Decider:
         not touched, which keeps the verbatim-operator-prompt guarantee.
         """
         base = self.persona_prompts[(pair.mode, pair.persona)]
-        line = prompts_mod.round_stanza(pair.mode, self.round_for(pair))
+        # A pair past round 1 with no session has lost its memory of the PR:
+        # an idle rotation, MAX_PASSES_PER_SESSION, or a failed pass. Tell it
+        # where it got to. Its own comments cannot say, because a persona that
+        # found nothing left none.
+        since = ""
+        if self.state.sessions.get(pair) is None:
+            last = self.state.reviewed.get(pair)
+            since = last.head_oid if last is not None else ""
+        line = prompts_mod.round_stanza(pair.mode, self.round_for(pair), since)
         return f"{base}\n{line}"
 
     def pairs_to_run(
@@ -143,8 +157,72 @@ class Decider:
             and self.state.reviewed.get(pair) == signal
         )
 
+    def rotate_if_idle(self, pair: Pair) -> None:
+        """Drop a session too old to be worth resuming.
+
+        A provider forgets a cached prompt after an hour or two, and resuming
+        then re-reads the whole history at full price. Called only for a pair
+        about to run: the gate runs any pair with no session, so dropping one
+        earlier would buy a review of an unchanged PR.
+        """
+        used = self.state.session_used.get(pair)
+        if self.session_max_idle <= 0 or used is None:
+            return
+        idle = self.clock() - used
+        if idle < self.session_max_idle:
+            return
+        self.state.sessions.pop(pair, None)
+        self.state.session_used.pop(pair, None)
+        self.state.passes_done[pair] = 0
+        log(f"session idle for {int(idle // 60)} minutes; starting a fresh one.", pair=pair)
+
+    def carry_unchanged_diff(
+        self,
+        pr: int,
+        signal: Optional["signals_mod.Signal"],
+        same_diff: Callable[[str, str], bool],
+    ) -> Optional[str]:
+        """Move this PR's fingerprints to a new head that changed nothing of its own.
+
+        For a base merge or a rebase: the head moved, and the PR's diff did
+        not. Each pair is judged against the head it last reviewed itself, so
+        one that missed a real change on the way still runs. Anything else
+        that moved, a comment or the mode, leaves the fingerprint alone. So does
+        a PR retargeted since that review: what it changes is measured against
+        its base, and the old head was never reviewed against the new one.
+        Returns a line for the log, or None.
+        """
+        if signal is None:
+            return None
+        state = self.state
+
+        def only_head(old: Optional["signals_mod.Signal"]) -> bool:
+            return (old is not None and old != signal
+                    and old.base_ref == signal.base_ref
+                    and replace(old, head_oid=signal.head_oid) == signal)
+
+        held = state.held.get(pr)
+        pairs = [Pair(pr, signal.mode, p) for p in self.personas.get(signal.mode, [])]
+        moved = {p: state.reviewed.get(p) for p in pairs if only_head(state.reviewed.get(p))}
+        heads = {old.head_oid for old in moved.values()}
+        if only_head(held):
+            heads.add(held.head_oid)
+        same = {h for h in heads if same_diff(h, signal.head_oid)}
+        if not same:
+            return None
+        for pair, old in moved.items():
+            if old.head_oid in same:
+                state.reviewed[pair] = signal
+        if only_head(held) and held.head_oid in same:
+            state.held[pr] = signal
+        return (f"PR #{pr}: new head {signal.head_oid[:7]} leaves its own diff as it "
+                "was (a base merge or a rebase); not reviewing it for that.")
+
     def note_signal(
-        self, pr: int, signal: Optional["signals_mod.Signal"]
+        self,
+        pr: int,
+        signal: Optional["signals_mod.Signal"],
+        same_diff: Optional[Callable[[str, str], bool]] = None,
     ) -> Optional[str]:
         """Take or lift the restart hold. Returns a line for the log, or None.
 
@@ -157,7 +235,7 @@ class Decider:
         state = self.state
         if pr not in state.seen:
             state.seen.add(pr)
-            if signals_mod.held_at_launch(signal):
+            if signals_mod.held_at_launch(signal, same_diff):
                 state.held[pr] = signal
                 return (f"PR #{pr}: nothing new since claudebox's last comment "
                         f"on {signal.own_head[:7]}; holding it until a push or "
@@ -282,6 +360,7 @@ class Decider:
             state.reviewed[pair] = signal
         if result.session_id:
             state.sessions[pair] = result.session_id
+            state.session_used[pair] = self.clock()
         state.passes_done[pair] = state.passes_done.get(pair, 0) + 1
         state.rounds[pair] = state.rounds.get(pair, 0) + 1
         log(f"review complete (session {state.sessions.get(pair)}, "
@@ -297,12 +376,15 @@ class Decider:
             log(f"reached MAX_PASSES_PER_SESSION={self.max_passes_per_session}; "
                 "rotating its session next cycle.", pair=pair)
             state.sessions.pop(pair, None)
+            state.session_used.pop(pair, None)
             state.passes_done[pair] = 0
 
     def record_limit(self, pair: Pair, result) -> None:
         # The session is kept. Dropping it would make the next attempt re-read
         # the whole PR and re-post findings already posted, spending more of the
-        # resource that just ran out.
+        # resource that just ran out. Its idle clock is cleared for the same
+        # reason: a limit can outlast SESSION_MAX_IDLE_SECONDS.
+        self.state.session_used.pop(pair, None)
         if result.session_id:
             self.state.sessions[pair] = result.session_id
             log("WARN: hit a usage or rate limit; keeping its session and "
@@ -316,4 +398,5 @@ class Decider:
     def record_failure(self, pair: Pair) -> None:
         log("WARN: review failed; starting a fresh session for it next cycle.", pair=pair)
         self.state.sessions.pop(pair, None)
+        self.state.session_used.pop(pair, None)
         self.state.passes_done[pair] = 0

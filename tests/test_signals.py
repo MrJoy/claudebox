@@ -113,11 +113,12 @@ class EnabledTest(unittest.TestCase):
 class Snap:
     """Stands in for gh.PRSnapshot so this module's tests do not import gh."""
 
-    def __init__(self, number=12, mode="code", head_oid="abc", updated_at="t1"):
+    def __init__(self, number=12, mode="code", head_oid="abc", updated_at="t1", base_ref=""):
         self.number = number
         self.mode = mode
         self.head_oid = head_oid
         self.updated_at = updated_at
+        self.base_ref = base_ref
 
 
 class DegradedTest(unittest.TestCase):
@@ -286,6 +287,16 @@ class TrackerTest(unittest.TestCase):
         t.signal_for(Snap(updated_at=""), self.fetch(sig))
         self.assertEqual(self.calls, [12, 12])
 
+
+    def test_a_cache_hit_reports_the_snapshots_base(self):
+        t = signals.Tracker()
+        t.signal_for(Snap(updated_at="t1"), self.fetch(signals.Signal("abc", "code", "")))
+        again = t.signal_for(Snap(updated_at="t1", base_ref="release"), self.fetch(None))
+        self.assertEqual(again.base_ref, "release")
+
+    def test_a_degraded_fingerprint_carries_the_base(self):
+        self.assertEqual(
+            signals.degraded(Snap(updated_at="t1", base_ref="release")).base_ref, "release")
 
     def test_cache_keeps_own_comment_fields(self):
         t = signals.Tracker()

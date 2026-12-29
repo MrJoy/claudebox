@@ -18,7 +18,7 @@ try:
 except ImportError:  # Python < 3.11 on a developer's host; the image has 3.11.
     tomllib = None
 
-FIXED_TAIL = ["-c", "check_for_update_on_startup=false"]
+FIXED_TAIL = ["-c", "check_for_update_on_startup=false", *codex_pass.TOOLS_OFF]
 
 
 class ArgvTest(unittest.TestCase):
@@ -66,6 +66,16 @@ class ArgvTest(unittest.TestCase):
             argv = codex_pass.build_argv(sid, "m", "P", "x")
             self.assertIn("--strict-config", argv)
             self.assertFalse(any("allow_provider_model_fallback" in a for a in argv))
+
+    def test_unneeded_tools_are_off_on_both_shapes(self):
+        for sid in (None, "T1"):
+            argv = codex_pass.build_argv(sid, "m", "P", "x")
+            for setting in ("agents.enabled=false", "features.goals=false",
+                            "features.sleep_tool=false", "features.image_generation=false",
+                            "features.apps=false", "features.plugins=false"):
+                i = argv.index(setting)
+                self.assertEqual(argv[i - 1], "-c")
+                self.assertLess(i, argv.index("--"))
 
     def test_never_bypasses_hook_trust(self):
         for sid in (None, "T1"):
@@ -161,9 +171,15 @@ class FormatEventTest(unittest.TestCase):
         self.assertEqual(codex_pass.format_event(event), [])
 
     def test_turn_completed(self):
-        event = {"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 0}}
-        self.assertEqual(codex_pass.format_event(event),
-                         ["  ✓ turn complete (in 10, out 0 tokens)"])
+        # Codex counts cached tokens inside input_tokens.
+        event = {"type": "turn.completed", "usage": {
+            "input_tokens": 1500, "cached_input_tokens": 1000, "output_tokens": 7}}
+        self.assertEqual(codex_pass.format_event(event), [
+            "  ✓ turn complete", "  tokens: 500 uncached in, 1,000 cached in, 7 out"])
+
+    def test_turn_completed_without_usage(self):
+        self.assertEqual(codex_pass.format_event({"type": "turn.completed"})[1],
+                         "  tokens: 0 uncached in, 0 cached in, 0 out")
 
     def test_unknown_event_is_silent(self):
         self.assertEqual(codex_pass.format_event({"type": "turn.started"}), [])
