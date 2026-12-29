@@ -876,6 +876,22 @@ class PRSignalTest(unittest.TestCase):
                            run=runner(Result(0, view), Result(0, inline)))
         self.assertEqual(got.own_head, "old")
 
+    def test_a_clean_round_after_the_replies_is_held(self):
+        head = "abcdef1234"
+        snap = gh.PRSnapshot(12, "code", head, "2026-08-31T12:00:00Z")
+        view = json.dumps({"comments": [
+            {"id": "IC_1", "createdAt": "2026-08-31T09:39:56Z",
+             "body": signals.no_findings_body(head)}], "reviews": []})
+        inline = json.dumps([
+            {"id": 8, "created_at": "2026-08-31T09:38:26Z", "body": "Left as it is.",
+             "original_commit_id": head},
+            {"id": 7, "created_at": "2026-08-31T09:36:34Z",
+             "body": "should-fix: x\n\n-claudebox (Adversarial)",
+             "original_commit_id": head}])
+        got = gh.pr_signal(snap, self.ENV,
+                           run=runner(Result(0, view), Result(0, inline)))
+        self.assertTrue(signals.held_at_launch(got))
+
     def test_a_round_that_opens_top_level_is_not_held_past_a_reply(self):
         view = json.dumps({"comments": [
             {"id": "IC_1", "createdAt": "2026-08-31T10:00:00Z",
