@@ -919,6 +919,8 @@ class PRSignalTest(unittest.TestCase):
     def test_no_new_findings_leaves_the_change_gate_alone(self):
         spoke = ("2026-08-31T09:40:00Z", signals.no_new_findings_body("abcdef1234"))
         before, after = self._replied_round(), self._replied_round(spoke)
+        # Read as the supervisor's word on this head, and still no change.
+        self.assertEqual((after.own_head, after.own_head_since), ("abcdef1", spoke[0]))
         self.assertEqual(before, after)
         # A person answering it does wake the gate, and lifts the hold.
         answered = self._replied_round(spoke, ("2026-08-31T09:41:00Z", "And this?"))
