@@ -1353,8 +1353,8 @@ cycle "worktree: no shared-copy stanza when nothing runs beside the pass" \
      MATCHCOUNT:"One more constraint":0 \
      NOLOG:"Shared-worktree constraint active"
 
-# The one place the verbatim-operator-prompt guarantee gives way. An operator
-# who replaces REVIEW_PROMPT is not the person who pays for a persona writing to
+# The one stanza an operator's override gets too. An operator who replaces
+# REVIEW_PROMPT is not the person who pays for a persona writing to
 # the shared tree, so the stanza is appended to the override too -- while the
 # stanzas that are defaults-only stay away, which is what the two zero counts
 # say.

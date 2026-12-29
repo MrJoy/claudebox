@@ -211,7 +211,7 @@ class WorktreeStanzaTest(unittest.TestCase):
         self.assertNotIn(prompts.WORKTREE_STANZA, p.followup["plan"])
 
     def test_appended_to_an_operator_override_too(self):
-        # THE ONE PLACE THE VERBATIM GUARANTEE IS BROKEN, deliberately. A prompt
+        # THE ONE STANZA AN OVERRIDE GETS, deliberately. A prompt
         # that lets a persona check out a branch under concurrency corrupts the
         # other personas' reviews, so it is not an operator-level opt-out.
         p = prompts.build(

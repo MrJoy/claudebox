@@ -71,10 +71,10 @@ _DEFAULT_FOLLOWUP_PLAN = (
 
 
 # Emitted only for a mode whose personas actually run together. It goes onto an
-# operator OVERRIDE as well as onto the defaults, which is the one place the
-# verbatim-prompt guarantee gives way: a persona that checks out a branch under
-# concurrency corrupts what its siblings are reading, and the operator whose
-# prompt is being edited is not the one who pays for that. The other half of the
+# operator OVERRIDE as well as onto the defaults, which no other stanza does:
+# a persona that checks out a branch under concurrency corrupts what its
+# siblings are reading, and the operator whose prompt is being edited is not the
+# one who pays for that. The other half of the
 # defense is review_loop.lock_git_dir, which drops the write bit on the clone's
 # .git directory and on the .git/refs subtree. That stops the commands taking a
 # lock file in either -- add, commit, checkout, reset, stash, config, and the
@@ -267,7 +267,7 @@ def build(
 ) -> Prompts:
     ls = linear_stanza(env) + kindex_stanza(env)
 
-    # Stanza on the default only. An override is verbatim.
+    # These stanzas go on the default only, never on an override.
     review = {
         "code": env.get("REVIEW_PROMPT") or (_DEFAULT_REVIEW_CODE + ls),
         "plan": env.get("PLAN_REVIEW_PROMPT") or (_DEFAULT_REVIEW_PLAN + ls),
