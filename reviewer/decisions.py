@@ -85,10 +85,20 @@ class Decider:
     def system_prompt_for(self, pair: Pair) -> str:
         """Persona, then the round line. Composed per pass, since the round moves.
 
-        This is the whole --append-system-prompt value. The task prompt is
-        not touched, which keeps the verbatim-operator-prompt guarantee.
+        This is the whole --append-system-prompt value, and dsh's
+        personaSuffix. The task prompt is not touched, which keeps the
+        verbatim-operator-prompt guarantee. Codex cannot take new instructions
+        on a resume, so it gets the two apart: persona_prompt_for and
+        round_line_for.
         """
-        base = self.persona_prompts[(pair.mode, pair.persona)]
+        return f"{self.persona_prompt_for(pair)}\n{self.round_line_for(pair)}"
+
+    def persona_prompt_for(self, pair: Pair) -> str:
+        """The persona alone, which is the same on every pass of a pair."""
+        return self.persona_prompts[(pair.mode, pair.persona)]
+
+    def round_line_for(self, pair: Pair) -> str:
+        """What this round of the pair is for. Read it before the pass runs."""
         # A pair past round 1 with no session has lost its memory of the PR:
         # an idle rotation, MAX_PASSES_PER_SESSION, or a failed pass. Tell it
         # where it got to. Its own comments cannot say, because a persona that
@@ -97,8 +107,7 @@ class Decider:
         if self.state.sessions.get(pair) is None:
             last = self.state.reviewed.get(pair)
             since = last.head_oid if last is not None else ""
-        line = prompts_mod.round_stanza(pair.mode, self.round_for(pair), since)
-        return f"{base}\n{line}"
+        return prompts_mod.round_stanza(pair.mode, self.round_for(pair), since)
 
     def pairs_to_run(
         self, group: Group, signal: Optional["signals_mod.Signal"] = None

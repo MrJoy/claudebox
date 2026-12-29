@@ -50,9 +50,10 @@ class ArgvTest(unittest.TestCase):
         self.assertEqual(argv[-3:], ["--", "T1", "review it"])
 
     def test_resumed_pass_still_carries_the_persona_and_the_lockdown(self):
-        # --append-system-prompt does not survive a Claude --resume, and nothing
-        # proved developer_instructions survives a Codex one. The repo-config
-        # lockdown has to be on every invocation for the same reason.
+        # A resume keeps the instructions its session started with (0.162.1),
+        # so the persona is there anyway today. Passing it costs nothing and
+        # covers a later codex. The repo-config lockdown has to be on every
+        # invocation: nothing carries that over.
         argv = codex_pass.build_argv("T1", "gpt-6.1-sol", "P", "review it")
         self.assertIn("--ignore-user-config", argv)
         self.assertIn("developer_instructions=" + codex_pass.toml_string("P"), argv)
