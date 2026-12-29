@@ -407,10 +407,11 @@ class LaunchHoldTest(unittest.TestCase):
                 seen + [("t3", clean, "abcdef1"), (stamp, "One more thing.", None)]))
 
     def test_no_findings_on_an_older_commit_answers_nothing_here(self):
+        # After the reply, so taking it as the bound would hold the PR.
         self.assertFalse(self._held([
-            ("t1", signals.no_findings_body("fffffff"), "fffffff"),
-            ("t2", "should-fix: x -claudebox (sage)", self.HEAD),
-            ("t3", "Why?", None),
+            ("t1", "should-fix: x -claudebox (sage)", self.HEAD),
+            ("t2", "Why?", None),
+            ("t3", signals.no_findings_body("fffffff"), "fffffff"),
             ("t4", "Because. -claudebox (sage)", self.HEAD),
         ]))
 

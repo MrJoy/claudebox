@@ -365,9 +365,12 @@ up, and holds the PR when the commit recorded on claudebox's newest comment
 that records one is the current head and no unsigned comment is as new as
 claudebox's last word on that commit. That is the supervisor's "No findings"
 when there is one: it is posted only after a full round in which no comment
-appeared, so that round began with every earlier reply there to read. It has to
-be the supervisor's exact text, since a persona writing the words speaks only
-for itself. With no such comment it is the FIRST comment of claudebox's round,
+appeared, so that round began with every earlier reply there to read. The
+exception is a reply that lands in the one request between the supervisor's
+last lookup and its post: if a restart then beats the next poll, it waits for
+the next push or comment. Accepted on PR #34. The comment has to be the
+supervisor's exact text, since a persona writing the words speaks only for
+itself. With no such comment it is the FIRST comment of claudebox's round,
 not the newest: a human who replied while a round was still posting has had no
 answer, however many personas posted after the reply. `signals.covered_head`
 finds that one: the oldest comment on the commit, or an older top-level finding
