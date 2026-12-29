@@ -141,6 +141,23 @@ class SameChangeTest(RepoCase):
         self.git("commit", "-q", "--amend", "--no-edit")
         self.assertFalse(self.same(self.git("rev-parse", "HEAD")))
 
+    def test_a_base_that_moved_on_after_the_merge_is_the_same(self):
+        # The push is compared at the point it forks from the base, since the
+        # base's tip can already hold work the author never merged.
+        self.advance_base()
+        self.git("merge", "-q", "--no-edit", "main")
+        new = self.git("rev-parse", "HEAD")
+        self.advance_base("line 10\n", "line ten\n")
+        self.assertTrue(self.same(new))
+
+    def test_the_base_is_the_fetched_ref_not_the_local_branch(self):
+        # A fetch never moves the clone's own main, which stays where it was cloned.
+        cloned = self.git("rev-parse", "main")
+        self.advance_base()
+        self.git("branch", "-f", "main", cloned)
+        self.git("merge", "-q", "--no-edit", "origin/main")
+        self.assertTrue(self.same(self.git("rev-parse", "HEAD")))
+
     def test_several_base_merges_in_one_push_are_the_same(self):
         for n in (27, 33):
             self.advance_base(f"line {n}\n", f"LINE {n}\n")
