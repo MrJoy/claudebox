@@ -16,6 +16,7 @@ import _path  # noqa: F401
 
 import decisions
 import gh
+import prompts
 import review_loop
 import signals
 from common import ConfigError, Pair
@@ -1389,15 +1390,63 @@ class CodexDispatchTest(unittest.TestCase):
         self._patch(review_loop.codex_pass, codex)
         self._patch(review_loop.passes, lambda **kw: claude_calls.append(kw) or ok())
         pair = Pair(12, "code", "red_team")
-        # Read before the run: a completed pass advances the round counter.
-        expected_system = s.system_prompt_for(pair)
         with contextlib.redirect_stdout(io.StringIO()):
             s.run_cycle(grouped(pair))
         self.assertEqual(claude_calls, [])
         self.assertEqual(len(codex_calls), 1)
-        self.assertEqual(codex_calls[0]["persona_prompt"], expected_system)
         self.assertEqual(codex_calls[0]["model"], "gpt-6.1-sol")
         self.assertEqual(codex_calls[0]["mcp_args"], ["--strict-mcp-config"])
+
+    def _codex_rounds(self, s, n):
+        """What codex_pass was handed on each of n rounds of one pair."""
+        calls = []
+        self._patch(review_loop.codex_pass, lambda **kw: calls.append(kw) or ok("T1"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            for _ in range(n):
+                s.run_cycle(grouped(Pair(12, "code", "red_team")))
+        return calls
+
+    def test_codex_gets_each_rounds_line_in_the_prompt(self):
+        # `codex exec resume` ignores new developer_instructions, so a round
+        # line sent there would stay at round 1 for the session's life.
+        calls = self._codex_rounds(self._supervisor(), 3)
+        self.assertEqual([c["session_id"] for c in calls], [None, "T1", "T1"])
+        self.assertEqual(
+            [c["prompt"] for c in calls],
+            ["review #12 " + prompts.round_stanza("code", 1),
+             "recheck #12 " + prompts.round_stanza("code", 2),
+             "recheck #12 " + prompts.round_stanza("code", 3)])
+
+    def test_codex_instructions_carry_the_persona_and_no_round(self):
+        # Codex records them on the first pass. A round line in there would
+        # contradict the prompt from round 2 on, with more authority than it.
+        calls = self._codex_rounds(self._supervisor(), 2)
+        self.assertEqual([c["persona_prompt"] for c in calls], ["rt", "rt"])
+
+    def test_a_fresh_codex_session_past_round_one_is_told_the_commit(self):
+        s = self._supervisor()
+        pair = Pair(12, "code", "red_team")
+        s.rounds[pair] = 1
+        s.reviewed[pair] = signals.Signal(head_oid="a" * 40, mode="code", newest_human="")
+        calls = self._codex_rounds(s, 1)
+        self.assertIsNone(calls[0]["session_id"])
+        self.assertEqual(
+            calls[0]["prompt"],
+            "review #12 " + prompts.round_stanza("code", 2, "a" * 40))
+
+    def test_the_other_agents_keep_the_round_out_of_the_prompt(self):
+        for agent, module in (("claude", review_loop.passes), ("dsh", review_loop.dsh_pass)):
+            with self.subTest(agent=agent):
+                s = self._supervisor()
+                s.agent = agent
+                calls = []
+                self._patch(module, lambda **kw: calls.append(kw) or ok("T1"))
+                with contextlib.redirect_stdout(io.StringIO()):
+                    for _ in range(2):
+                        s.run_cycle(grouped(Pair(12, "code", "red_team")))
+                self.assertEqual([c["prompt"] for c in calls], ["review #12", "recheck #12"])
+                self.assertEqual([c["persona_prompt"] for c in calls],
+                                 ["rt\n" + prompts.round_stanza("code", n) for n in (1, 2)])
 
     def test_spawn_failure_names_the_agent(self):
         s = self._supervisor()

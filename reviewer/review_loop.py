@@ -630,11 +630,16 @@ class Supervisor:
                     cwd=self.cwd,
                 )
             if self.agent == "codex":
+                # `codex exec resume` keeps the instructions its session began
+                # with, so a round line sent with the persona would say round 1
+                # for good. It goes last in the prompt, an operator's included,
+                # and never in the instructions, where the recorded round 1
+                # would contradict it.
                 return codex_pass.run_pass(
                     pair=pair,
-                    prompt=prompt,
+                    prompt=f"{prompt} {self.decider.round_line_for(pair)}",
                     session_id=session_id,
-                    persona_prompt=self.system_prompt_for(pair),
+                    persona_prompt=self.decider.persona_prompt_for(pair),
                     model=self.model,
                     mcp_args=self.mcp_args,
                     cwd=self.cwd,
