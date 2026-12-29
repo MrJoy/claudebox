@@ -17,6 +17,13 @@ import signals as signals_mod
 from common import Pair, log
 from state import StateStore
 
+# How many more polls a PR's first comment lookup gets when it fails, before the
+# PR is reviewed without one. The restart hold is asked only at first sight, so
+# giving up costs a full round on a PR claudebox may already have covered. A
+# constant and small: it rides out a dropped connection, and an outage longer
+# than this must not stop reviews.
+FIRST_LOOKUP_RETRIES = 3
+
 
 @dataclass(frozen=True)
 class Group:
@@ -245,6 +252,30 @@ class Decider:
             del state.held[pr]
             return f"PR #{pr}: activity since the restart hold; reviewing it."
         return None
+
+    def defer_first_lookup(self, pr: int) -> Tuple[bool, Optional[str]]:
+        """Whether to leave a PR whose comment lookup just failed for the next
+        poll, and a line for the log.
+
+        Only a PR the restart hold has not been asked about yet, and only
+        FIRST_LOOKUP_RETRIES times. A deferred PR is not marked seen, so the
+        lookup that finally works is still its first sighting. It has never run
+        either: nothing owes it, no cut stopped in it, and leaving it out of
+        the cycle loses no record.
+        """
+        state = self.state
+        if pr in state.seen:
+            return False, None
+        failures = state.failed_first_lookups.get(pr, 0) + 1
+        state.failed_first_lookups[pr] = failures
+        if failures <= FIRST_LOOKUP_RETRIES:
+            return True, (
+                f"WARN: could not read PR #{pr}'s comments to see whether "
+                "claudebox already covered it; leaving it for the next poll "
+                f"(retry {failures} of {FIRST_LOOKUP_RETRIES}).")
+        return False, (
+            f"WARN: could not read PR #{pr}'s comments on {failures} polls; "
+            "reviewing it without knowing whether claudebox already covered it.")
 
     def capped(self, pair: Pair) -> bool:
         """True when a plan pair has completed PLAN_MAX_ROUNDS rounds.

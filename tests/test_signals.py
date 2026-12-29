@@ -251,6 +251,15 @@ class TrackerTest(unittest.TestCase):
         self.assertIsNone(t.signal_for(snap, self.fetch(None)))
         self.assertEqual(self.calls, [12])
 
+    def test_a_forgotten_lookup_is_made_again(self):
+        t = signals.Tracker()
+        snap = Snap(updated_at="t1")
+        t.signal_for(snap, self.fetch(None))
+        t.forget(12)
+        sig = signals.Signal("abc", "code", "")
+        self.assertEqual(t.signal_for(snap, self.fetch(sig)), sig)
+        self.assertEqual(self.calls, [12, 12])
+
     def test_a_failed_fetch_retries_once_the_update_time_moves(self):
         t = signals.Tracker()
         t.signal_for(Snap(updated_at="t1"), self.fetch(None))
