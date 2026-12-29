@@ -499,6 +499,9 @@ class Supervisor:
     ) -> Optional[str]:
         return self.decider.note_signal(pr, signal, same_diff)
 
+    def defer_first_lookup(self, pr: int) -> Tuple[bool, Optional[str]]:
+        return self.decider.defer_first_lookup(pr)
+
     def carry_unchanged_diff(
         self,
         pr: int,
@@ -1151,6 +1154,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     return settle if age is None else max(0, round(settle - age))
                 log("Settling, left for the next poll: "
                     + " ".join(f"#{s.number} ({_left(s)}s)" for s in settling) + ".")
+            deferred = set()
             for snap in snapshots:
                 sig = tracker.signal_for(
                     snap, lambda s: gh.pr_signal(s, env))
@@ -1164,6 +1168,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     # instead of "fail open forever".
                     sig = signals_mod.degraded(snap)
                     if sig is not None:
+                        # The restart hold is asked once per PR, and a failed
+                        # lookup can't answer it, so look again first. A PR
+                        # with no updatedAt still fails open on every poll.
+                        leave, line = supervisor.defer_first_lookup(snap.number)
+                        if line:
+                            log(line)
+                        if leave:
+                            tracker.forget(snap.number)
+                            deferred.add(snap.number)
+                            continue
                         log(f"WARN: could not read PR #{snap.number}'s "
                             "comment activity; gating it on updatedAt until "
                             "the lookup recovers.")
@@ -1186,6 +1200,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 ):
                     if line:
                         log(line)
+            # Out of the cycle altogether, like a settling PR. Left in, a PR
+            # with no session would run.
+            snapshots = [s for s in snapshots if s.number not in deferred]
 
         groups = supervisor.build_groups([(s.number, s.mode) for s in snapshots])
         skipped = [

@@ -397,6 +397,19 @@ because nothing on GitHub records them against claudebox's comments: a
 branch, even with that base merged in. All wait for the next push or reply. It needs the gate: with `REVIEW_ON_CHANGE=0`
 there is no fingerprint and nothing holds.
 
+**A failed first lookup is retried before it costs the hold.** The hold is
+asked once per PR, and a failed lookup can't answer it, so one dropped
+connection at startup used to buy a full review of a covered PR (seen live
+2026-12-29). `Decider.defer_first_lookup` now leaves a PR that isn't in
+`state.seen` for the next poll, up to `FIRST_LOOKUP_RETRIES` (3) times, and
+`main` takes it out of the cycle the way it does a settling PR. It isn't marked
+seen, so the lookup that works is still its first sighting. `Tracker.forget`
+drops the cached failure, or the next poll would never ask GitHub.
+`state.failed_first_lookups` counts per PR rather than per `updatedAt`, so a PR
+that keeps moving through an outage still runs out of retries and gets its
+review. A PR first seen after launch gets the same retries. One with an empty
+`updatedAt` does not and is reviewed at once, as before.
+
 **`owed` runs ahead of the gate.** `pairs_to_run` checks what a group owes
 before it asks `signals_by_pr` anything, so a pair a limit or a failure cut
 short always runs again regardless of whether its PR's fingerprint moved — a
@@ -416,18 +429,20 @@ again. A limited pair, an unstarted pair, and a gate-narrowed pair all land
 back on the right side of that check without `owed` needing to have
 remembered them.
 
-**A stage-two failure fails open once per `updatedAt` change**, and the WARN
+**A stage-two failure fails open once per `updatedAt` change**, once the
+retries a PR's first lookup gets have run out (above), and the WARN
 says which PR it named and, when the snapshot's `updatedAt` is non-empty,
 that it is gated on `updatedAt` rather than reviewed unconditionally — the
 wording varies by whether there is an `updatedAt` to key on, not by which
-poll this is. The first poll after a
-failure is reviewed in full, unlike the `ids` selector's mode
+poll this is. A PR this process has already looked up is reviewed in full on
+the poll that fails, unlike the `ids` selector's mode
 lookup, which skips on failure because a wrong-mode review posts comments
 nobody can take back — here the mode is already known from stage one, so the
 worst a redundant pass costs is noise. `Tracker` still records the failed
 lookup against that `updatedAt` (`self._cache[number] = None`), which bounds
-the API cost of a persistent `gh` outage to one request per `updatedAt`
-change. The review cost is bounded the same way, not just the lookup: `main`
+the API cost of a persistent `gh` outage to one lookup per `updatedAt`
+change, plus `FIRST_LOOKUP_RETRIES` for each PR over the life of the process.
+The review cost is bounded the same way, not just the lookup: `main`
 does not put `Tracker`'s `None` straight into `signals_by_pr`. When the
 snapshot's `updatedAt` is non-empty, `signals.degraded` turns it into a
 fingerprint carrying `head_oid` and `mode` from the snapshot and, in place of
