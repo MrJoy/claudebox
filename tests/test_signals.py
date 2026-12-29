@@ -309,12 +309,14 @@ class TrackerTest(unittest.TestCase):
 
     def test_cache_keeps_own_comment_fields(self):
         t = signals.Tracker()
-        sig = signals.Signal("abc", "code", "t1", own_head="abc", own_head_since="t2")
+        sig = signals.Signal("abc", "code", "t1", own_head="abc", own_head_since="t2",
+                             own_finished="abc")
         snap = Snap(updated_at="t1")
         t.signal_for(snap, self.fetch(sig))
         again = t.signal_for(snap, self.fetch(sig))
         self.assertEqual(self.calls, [12])
-        self.assertEqual((again.own_head, again.own_head_since), ("abc", "t2"))
+        self.assertEqual((again.own_head, again.own_head_since, again.own_finished),
+                         ("abc", "t2", "abc"))
 
 
 class LaunchHoldTest(unittest.TestCase):
@@ -444,6 +446,51 @@ class LaunchHoldTest(unittest.TestCase):
         self.assertFalse(self._held(seen))
         self.assertTrue(self._held(
             seen + [("t4", signals.no_new_findings_body(self.HEAD), "abcdef1")]))
+
+    OLD = "0ld0ld0ld0"
+    PERSONA = "should-fix: x -claudebox (sage)"
+
+    def test_finished_head_needs_more_than_personas_on_one_commit(self):
+        # A restart may have cut that round short.
+        self.assertEqual(signals.finished_head([]), "")
+        self.assertEqual(signals.finished_head([("t1", "Why?", self.HEAD)]), "")
+        self.assertEqual(signals.finished_head([
+            ("t1", self.PERSONA, self.HEAD), ("t2", self.PERSONA, self.HEAD)]), "")
+
+    def test_the_supervisor_shows_a_round_finished(self):
+        for body in (signals.no_findings_body, signals.no_new_findings_body):
+            self.assertEqual(signals.finished_head([
+                ("t1", self.PERSONA, self.OLD),
+                ("t2", body(self.HEAD), self.HEAD[:7])]), self.HEAD[:7])
+
+    def test_a_persona_saying_no_findings_shows_nothing(self):
+        self.assertEqual(signals.finished_head([
+            ("t1", "No findings at abcdef1.\n\n-claudebox (Sage)", self.HEAD[:7])]), "")
+
+    def test_a_round_on_a_later_commit_shows_the_one_before_finished(self):
+        self.assertEqual(signals.finished_head([
+            ("t3", self.PERSONA, self.HEAD),
+            ("t1", signals.no_findings_body("fffffff"), "fffffff"),
+            ("t2", self.PERSONA, self.OLD)]), self.OLD)
+
+    def test_a_human_on_a_later_commit_shows_nothing(self):
+        # Their inline comment names a commit too. It is no round.
+        self.assertEqual(signals.finished_head([
+            ("t1", self.PERSONA, self.OLD), ("t2", "Better?", self.HEAD)]), "")
+
+    def test_a_reply_in_an_old_thread_does_not_finish_the_newest_round(self):
+        # It names the old commit after the new one was named. By newest
+        # mention, the new commit would look like the one before.
+        self.assertEqual(signals.finished_head([
+            ("t1", self.PERSONA, self.OLD),
+            ("t2", self.PERSONA, self.HEAD),
+            ("t3", "Agreed. -claudebox (sage)", self.OLD)]), self.OLD)
+
+    def test_a_short_and_a_full_spelling_are_one_commit(self):
+        # Two commits here would show the first of them finished.
+        self.assertEqual(signals.finished_head([
+            ("t1", "No findings at abcdef1. -claudebox (Sage)", self.HEAD[:7]),
+            ("t2", self.PERSONA, self.HEAD)]), "")
 
     def test_no_findings_on_an_older_commit_answers_nothing_here(self):
         # After the reply, so taking it as the bound would hold the PR.

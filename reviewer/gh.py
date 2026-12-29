@@ -458,8 +458,8 @@ def pr_signal(snapshot: PRSnapshot, env: Mapping[str, str],
     if fetched is None:
         return None
     entries = _entries(*fetched)
-    own_head, own_since = signals.covered_head(
-        (stamp, body, sha) for _i, stamp, body, sha in entries)
+    said = [(stamp, body, sha) for _i, stamp, body, sha in entries]
+    own_head, own_since = signals.covered_head(said)
     return signals.Signal(
         head_oid=snapshot.head_oid,
         mode=snapshot.mode,
@@ -467,6 +467,7 @@ def pr_signal(snapshot: PRSnapshot, env: Mapping[str, str],
             (stamp, body) for _i, stamp, body, _sha in entries),
         own_head=own_head,
         own_head_since=own_since,
+        own_finished=signals.finished_head(said),
         base_ref=snapshot.base_ref,
     )
 

@@ -318,7 +318,12 @@ DEFAULT_PLAN_MAX_ROUNDS = 4
 # How long a session may sit before its pair starts a fresh one. Measured on
 # Ollama Cloud: the prompt cache was gone for 3% of resumes inside half an hour,
 # about half between one and one and a half, and 95% past two hours.
+#
+# Never under dsh. A fresh session costs fewer tokens than such a resume and far
+# more model time, 2.5 minutes a pass against 0.9, and Ollama's session and
+# weekly limits count time (docs/research/token-efficiency.md).
 DEFAULT_SESSION_MAX_IDLE_SECONDS = 7200
+DEFAULT_SESSION_MAX_IDLE_SECONDS_DSH = 0
 
 
 def _positive_int(env: Mapping[str, str], name: str, default: int) -> int:
@@ -499,8 +504,11 @@ class Supervisor:
     ) -> Optional[str]:
         return self.decider.note_signal(pr, signal, same_diff)
 
-    def defer_first_lookup(self, pr: int) -> Tuple[bool, Optional[str]]:
-        return self.decider.defer_first_lookup(pr)
+    def defer_failed_lookup(self, pr: int) -> Tuple[bool, Optional[str]]:
+        return self.decider.defer_failed_lookup(pr)
+
+    def lookup_worked(self, pr: int) -> None:
+        self.decider.lookup_worked(pr)
 
     def carry_unchanged_diff(
         self,
@@ -975,7 +983,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         max_passes = _positive_int(env, "MAX_PASSES_PER_SESSION", 0)
         plan_max_rounds = _positive_int(env, "PLAN_MAX_ROUNDS", DEFAULT_PLAN_MAX_ROUNDS)
         session_max_idle = _positive_int(
-            env, "SESSION_MAX_IDLE_SECONDS", DEFAULT_SESSION_MAX_IDLE_SECONDS)
+            env, "SESSION_MAX_IDLE_SECONDS",
+            DEFAULT_SESSION_MAX_IDLE_SECONDS_DSH if agent == "dsh"
+            else DEFAULT_SESSION_MAX_IDLE_SECONDS)
         review_model = _required(env, "REVIEW_MODEL")
         work_repo = _required(env, "WORK_REPO")
         notice = repo_config.local_mode_notice(work_repo)
@@ -1165,10 +1175,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     # instead of "fail open forever".
                     sig = signals_mod.degraded(snap)
                     if sig is not None:
-                        # The restart hold is asked once per PR, and a failed
-                        # lookup can't answer it, so look again first. A PR
-                        # with no updatedAt still fails open on every poll.
-                        leave, line = supervisor.defer_first_lookup(snap.number)
+                        # A failed lookup is not a change to the PR, and it
+                        # can't answer the restart hold, so look again first.
+                        # A PR with no updatedAt still fails open on every poll.
+                        leave, line = supervisor.defer_failed_lookup(snap.number)
                         if line:
                             log(line)
                         if leave:
@@ -1185,6 +1195,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         log(f"WARN: could not read PR #{snap.number}'s "
                             "comment activity; reviewing it rather than "
                             "skipping it.")
+                else:
+                    supervisor.lookup_worked(snap.number)
                 if sig is not None:
                     signals_by_pr[snap.number] = sig
 

@@ -74,8 +74,8 @@ class StateStore(ABC):
 
     @property
     @abstractmethod
-    def failed_first_lookups(self) -> MutableMapping[int, int]:
-        """How many comment lookups have failed for a PR not in `seen` yet.
+    def failed_lookups(self) -> MutableMapping[int, int]:
+        """How many comment lookups in a row have failed for a PR.
 
         Per PR, whatever its updatedAt did in between, so a PR that keeps
         moving through an outage still runs out of retries.
@@ -129,7 +129,7 @@ class MemoryStateStore(StateStore):
         self._reviewed: Dict[Pair, signals_mod.Signal] = {}
         self._held: Dict[int, signals_mod.Signal] = {}
         self._seen: Set[int] = set()
-        self._failed_first_lookups: Dict[int, int] = {}
+        self._failed_lookups: Dict[int, int] = {}
         self._owed: Set[Pair] = set()
         self._cut_group: Optional[Tuple[int, str]] = None
 
@@ -162,8 +162,8 @@ class MemoryStateStore(StateStore):
         return self._seen
 
     @property
-    def failed_first_lookups(self) -> Dict[int, int]:
-        return self._failed_first_lookups
+    def failed_lookups(self) -> Dict[int, int]:
+        return self._failed_lookups
 
     @property
     def owed(self) -> Set[Pair]:

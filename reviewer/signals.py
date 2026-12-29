@@ -11,9 +11,9 @@ outlives a cycle lives on Supervisor.
 """
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from typing import Callable, Dict, Iterable, Mapping, Optional, Tuple
+from typing import Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 # Comments claudebox posts carry this, because personas/*/_shared.md tells every
 # persona to sign its findings with it. Author login is deliberately NOT
@@ -54,6 +54,9 @@ class Signal:
     # When claudebox's last word on own_head began (see covered_head). A human
     # comment after it may have had no answer.
     own_head_since: str = field(default="", compare=False)
+    # The newest commit a whole round of claudebox's is known to have covered
+    # (see finished_head), or "".
+    own_finished: str = field(default="", compare=False)
     # The branch the PR merged into when this was taken. Outside equality because
     # editing the base branch alone does not buy a review.
     base_ref: str = field(default="", compare=False)
@@ -142,6 +145,34 @@ def covered_head(
                  default="")
     loose = [stamp for stamp, sha in own if not sha and before < stamp < first]
     return commit, min([first] + loose)
+
+
+def finished_head(
+    entries: Iterable[Tuple[Optional[str], Optional[str], Optional[str]]],
+) -> str:
+    """The newest commit a whole round of claudebox's is known to have covered.
+
+    Entries are covered_head's. covered_head's commit is not enough here: a
+    round a restart cut short leaves findings on it too, and a persona that had
+    not run yet must still get its full review. Two things show a round finished.
+    The supervisor's own comment goes up only after one, and a round on a later
+    commit starts only after the one before it. So it is the newest commit
+    unless only personas have spoken on it, and then the one before that.
+
+    Commits are ordered by the first comment to name each. A reply in an old
+    thread names the thread's commit again, long after.
+    """
+    entries = list(entries)
+    commits: List[str] = []
+    for _stamp, sha in sorted(
+        (stamp, sha) for stamp, body, sha in entries
+        if isinstance(stamp, str) and stamp and isinstance(sha, str) and sha and is_own(body)
+    ):
+        if not any(sha.startswith(c) or c.startswith(sha) for c in commits):
+            commits.append(sha)
+    if commits and not supervisor_spoke(((s, b) for s, b, _sha in entries), commits[-1]):
+        commits.pop()
+    return commits[-1] if commits else ""
 
 
 def no_findings_body(head_oid: str) -> str:
@@ -344,14 +375,8 @@ class Tracker:
             # The mode can change without updatedAt reaching us as a new value
             # in the same cycle; keep the cached comment timestamp and take the
             # rest from the snapshot we were just handed.
-            return Signal(
-                head_oid=snapshot.head_oid,
-                mode=snapshot.mode,
-                newest_human=cached.newest_human,
-                own_head=cached.own_head,
-                own_head_since=cached.own_head_since,
-                base_ref=snapshot.base_ref,
-            )
+            return replace(cached, head_oid=snapshot.head_oid, mode=snapshot.mode,
+                           base_ref=snapshot.base_ref)
         result = fetch(snapshot)
         if stamp:
             self.polled[number] = stamp
@@ -361,7 +386,7 @@ class Tracker:
     def forget(self, number: int) -> None:
         """Make the next poll look this PR up again, though it hasn't moved.
 
-        For a failed first lookup. The caller bounds how often, since the cache
+        For a failed lookup. The caller bounds how often, since the cache
         is otherwise what keeps an outage at one lookup per updatedAt change.
         """
         self.polled.pop(number, None)

@@ -918,6 +918,7 @@ class PRSignalTest(unittest.TestCase):
         got = self._replied_round(spoke)
         self.assertEqual((got.own_head, got.own_head_since), ("abcdef1", spoke[0]))
         self.assertTrue(signals.held_at_launch(got))
+        self.assertEqual(got.own_finished, "abcdef1")
 
     def test_no_new_findings_leaves_the_change_gate_alone(self):
         spoke = ("2026-08-31T09:40:00Z", signals.no_new_findings_body("abcdef1234"))
