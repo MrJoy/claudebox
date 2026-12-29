@@ -243,8 +243,8 @@ overrides. Three things are deliberate:
 - **The supervisor posts one thing.** The model runs `gh` for every finding,
   as it always has. A root-owned helper that enforced the anchor fallback and
   the signature in code was considered and deferred until logs show models
-  fumbling the call. The supervisor's only comment is "No findings" (below),
-  founder ruling 2026-12-14; until then it posted nothing.
+  fumbling the call. The supervisor's only comment is "No findings" or "No new
+  findings" (below), founder ruling 2026-12-14; until then it posted nothing.
 
 **"No findings".** When a PR's personas all finish a round and none of them
 posted, the supervisor posts `No findings at <head[:7]>.`, signed
@@ -254,16 +254,27 @@ nothing to go on. `Supervisor._before_round` reads claudebox's own comment ids
 with `gh.own_comments` before the group runs, and only for a full round:
 every pair that isn't at `PLAN_MAX_ROUNDS` is running, so a group narrowed to
 what a cut owed never posts. `_report_clean` reads them again after the
-barrier and posts only when every pass succeeded and no new id appeared. Every
-comment counts, signed or not: a persona that forgot its signature has still
-posted a finding, and a human who spoke mid-round has said something the
-comment would sit beside. A thread reply is a new id too. It is not posted
-again when one already names the head, which is what keeps `REVIEW_ON_CHANGE=0`,
-a `MAX_PASSES_PER_SESSION` rotation and an unanswered "thanks" from repeating
-it. The answer comes from GitHub, never from a pass's output: what was posted
-is what counts. A failed
-lookup or post is a WARN and posts nothing. The marker in the signature keeps
-the change gate from reading the comment as a human event.
+barrier and posts only when every pass succeeded and nothing new appeared but
+signed thread replies. Any other new comment stops it, signed or not: a persona
+that forgot its signature has still posted a finding, a signed conversation
+comment can't be told apart from one, and a human who spoke mid-round gets
+another round anyway.
+
+**"No new findings"** (`signals.no_new_findings_body`) is the wording once
+something was said before: the round answered in threads and posted nothing
+else, or the supervisor had already spoken for this head and a human has
+commented since. It doesn't call the PR clean, because a reply may stand by its
+finding. The second case is why a "thanks" now gets a comment back, where until
+2026-12-29 the comment went up once per commit. Of 331 logged rounds, 67 ended
+with no finding and no comment, 35 of them after a reply and 13 on a commit that
+already had one, and each looked like a review that never finished. A repeat
+round nobody prompted (`REVIEW_ON_CHANGE=0`, a `MAX_PASSES_PER_SESSION`
+rotation) still posts nothing. `OwnComments.human_since` is that test, read
+before the round, so it costs no extra lookup.
+
+The answer comes from GitHub, never from a pass's output: what was posted is
+what counts. A failed lookup or post is a WARN and posts nothing. The marker in
+the signature keeps the change gate from reading the comment as a human event.
 
 ### Change-driven re-review
 
@@ -363,9 +374,13 @@ open PR once per persona. Now `Decider.note_signal` asks
 `signals.held_at_launch` about each PR the first time this process looks it
 up, and holds the PR when the commit recorded on claudebox's newest comment
 that records one is the current head and no unsigned comment is as new as
-claudebox's last word on that commit. That is the supervisor's "No findings"
-when there is one: it is posted only after a full round in which no comment
-appeared, so that round began with every earlier reply there to read. The
+claudebox's last word on that commit. That is the supervisor's newest comment
+naming it when there is one, "No findings" or "No new findings"
+(`signals.supervisor_spoke`): it is posted only after a full round in which
+nobody but claudebox commented, so that round began with every earlier reply
+there to read. After a round that only answered in old threads it is also the
+one comment naming the head, since a thread reply records the commit its thread
+was opened on. The
 exception is a reply that lands in the one request between the supervisor's
 last lookup and its post: if a restart then beats the next poll, it waits for
 the next push or comment. Accepted on PR #34. The comment has to be the
@@ -379,7 +394,7 @@ before, and a 7-character and a full spelling of one commit match. `Signal`
 carries the result in `own_head` and `own_head_since`, filled by
 `gh.pr_signal` from the
 lookup it already made: an inline comment's `original_commit_id`, a review's
-commit, the head a supervisor "No findings" names. A top-level finding records
+commit, the head the supervisor's comment names. A top-level finding records
 no commit, so the commit comes from an older comment, and a head that differs
 reviews the PR. Commit dates are never read: a commit made before claudebox's
 last comment and pushed while the container was down has an earlier date than
