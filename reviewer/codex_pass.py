@@ -38,6 +38,22 @@ _TOML_ESCAPES = {'"': '\\"', "\\": "\\\\", "\b": "\\b", "\t": "\\t",
                  "\n": "\\n", "\f": "\\f", "\r": "\\r"}
 
 
+# Tools a review never uses, whose definitions ride on every request. Measured
+# on codex-cli 0.162.1: agents.enabled drops the six agent tools and their
+# prompt text, goals and sleep_tool shrink the rest. The last three added
+# nothing under an API key; they are off because what they add under a ChatGPT
+# login (the account's connected apps among them) is no business of a reviewer.
+# --strict-config makes a name a later codex drops a loud failure.
+TOOLS_OFF = (
+    "-c", "agents.enabled=false",
+    "-c", "features.goals=false",
+    "-c", "features.sleep_tool=false",
+    "-c", "features.image_generation=false",
+    "-c", "features.apps=false",
+    "-c", "features.plugins=false",
+)
+
+
 def toml_string(text: str) -> str:
     """A TOML basic string, quotes included.
 
@@ -96,6 +112,7 @@ def build_argv(
         "-m", model,
         "-c", "developer_instructions=" + toml_string(persona_prompt),
         "-c", "check_for_update_on_startup=false",
+        *TOOLS_OFF,
         *mcp_args,
         "--",
     ]
@@ -122,8 +139,10 @@ def format_event(event: Dict[str, Any]) -> List[str]:
         return []
     if etype == "turn.completed":
         usage = event.get("usage") or {}
-        return [f"  ✓ turn complete (in {usage.get('input_tokens', 0)}, "
-                f"out {usage.get('output_tokens', 0)} tokens)"]
+        total, cached = usage.get("input_tokens") or 0, usage.get("cached_input_tokens") or 0
+        # Codex counts cached tokens inside input_tokens.
+        return ["  ✓ turn complete",
+                passes.usage_line(max(0, total - cached), cached, usage.get("output_tokens"))]
     return []
 
 

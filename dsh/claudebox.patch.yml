@@ -39,3 +39,30 @@
 # does not have. web_fetch stays, as Claude Code's WebFetch does.
 - id: web-search-deepseek
   disabled: true
+
+# Tools a review never uses. Their definitions ride on every model request, and
+# across 1,647 measured passes not one of them was called. With these off, dsh
+# sends 9 built-in tools where it sent 22.
+- id: tool-workflow
+  disabled: true
+- id: tool-subagent
+  disabled: true
+- id: tool-subagent-fork
+  disabled: true
+- id: tool-subagent-control
+  disabled: true
+- id: tool-agent-team
+  disabled: true
+- id: tool-todo
+  disabled: true
+- id: tool-goal
+  disabled: true
+# The file tools share one plugin with `read`, so the writers go one by one.
+- id: tool-fs
+  config:
+    write: false
+    edit: false
+    applyPatch: false
+# Spends a model request per session on a title nobody sees.
+- id: session-title-llm
+  disabled: true

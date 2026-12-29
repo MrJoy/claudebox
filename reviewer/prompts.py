@@ -12,6 +12,7 @@ The bare names (REVIEW_PROMPT, FOLLOWUP_PROMPT) mean code mode, so tuning the
 code prompt cannot silently change what a plan PR gets asked.
 """
 
+import re
 from dataclasses import dataclass
 from typing import Dict, FrozenSet, Mapping
 
@@ -172,16 +173,46 @@ _LADDERS = {
 }
 
 
-def round_stanza(mode: str, round: int) -> str:
-    """The round line for the system prompt."""
+# What a persona past round 1 is told when its session is new. The ordinary
+# delta has it date its last review by its own newest comment, and a persona
+# that found nothing has no comment, so it would read the whole change again.
+_FRESH_DELTA = (
+    "You reviewed this pull request up to commit {since} in an earlier session, and "
+    "you no longer have that session's history. Read closely only what the pull "
+    "request changed after that commit; what a merge brought in from the base branch "
+    "is not part of it. Before you post, read your own earlier comments here, the ones "
+    "signed with your label, both in the conversation and on lines of the diff, and do "
+    "not repeat one. If that commit is no longer in the branch's history, read the "
+    "whole change."
+)
+
+_PLAN_FRESH_DELTA = _FRESH_DELTA + (
+    " Raise something in a part of the plan no revision touched only if a revision "
+    "broke it."
+)
+
+_OID = re.compile(r"[0-9a-f]{7,40}")
+
+
+def round_stanza(mode: str, round: int, since: str = "") -> str:
+    """The round line for the system prompt.
+
+    `since` is the commit this pair last reviewed, given only when its session
+    is new. Anything that is not a commit id is ignored.
+    """
     if round < 1:
         raise ValueError(f"round must be >= 1, got {round}")
     first, second, later = _LADDERS[mode]
     if round == 1:
         return first
-    if round == 2:
-        return second
-    return later.format(n=round, k=round - 1)
+    text = second if round == 2 else later.format(n=round, k=round - 1)
+    if _OID.fullmatch(since):
+        delta, fresh = {
+            "code": (_ROUND_DELTA, _FRESH_DELTA),
+            "plan": (_PLAN_ROUND_DELTA, _PLAN_FRESH_DELTA),
+        }[mode]
+        text = text.replace(delta, fresh.format(since=since))
+    return text
 
 
 @dataclass(frozen=True)

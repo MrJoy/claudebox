@@ -77,6 +77,24 @@ def _alt(value: Any, fallback: Any) -> Any:
     return fallback if value is None or value is False else value
 
 
+# The built-in tools a review uses. Claude Code offers 21 by default, and their
+# definitions ride on every request: about 62,000 characters against 8,400 for
+# these (measured, claude 2.1.347, no tool search). It is an allowlist, so a
+# tool a later release adds stays out. MCP servers' tools are unaffected.
+#
+# ToolSearch is load-bearing. Without it Claude Code cannot defer MCP schemas
+# and puts every one of them in the first request.
+REVIEW_TOOLS = ("Bash", "Read", "WebFetch", "WebSearch", "ToolSearch")
+
+
+def usage_line(uncached: Any, cached: Any, output: Any) -> str:
+    """One pass's token use, in the same words whichever agent ran."""
+    def count(value: Any) -> int:
+        return value if isinstance(value, int) else 0
+    return (f"  tokens: {count(uncached):,} uncached in, {count(cached):,} cached in, "
+            f"{count(output):,} out")
+
+
 def format_event(event: Dict[str, Any]) -> List[str]:
     """Human-readable lines for one stream-json event, or none."""
     etype = event.get("type")
@@ -120,10 +138,18 @@ def format_event(event: Dict[str, Any]) -> List[str]:
         return out
 
     if etype == "result":
-        return [
+        out = [
             f"  ✓ result ({_alt(event.get('subtype'), '')}): "
             + str(_alt(event.get("result"), ""))[:800]
         ]
+        usage = event.get("usage")
+        if isinstance(usage, dict):
+            # Writing the cache is billed like reading uncached, so it counts there.
+            fresh = [usage.get(k) for k in ("input_tokens", "cache_creation_input_tokens")]
+            out.append(usage_line(sum(n for n in fresh if isinstance(n, int)),
+                                  usage.get("cache_read_input_tokens"),
+                                  usage.get("output_tokens")))
+        return out
 
     return []
 
@@ -154,6 +180,7 @@ def build_argv(
         "--dangerously-skip-permissions",
         "--model", model,
         "--append-system-prompt", persona_prompt,
+        "--tools", ",".join(REVIEW_TOOLS),
     ]
     argv += list(mcp_args)
     argv += ["--", prompt]

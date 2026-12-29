@@ -143,6 +143,22 @@ def format_event(event: Dict[str, Any]) -> List[str]:
     return []
 
 
+def add_usage(total: List[int], event: Dict[str, Any]) -> None:
+    """Add one step's tokens to [uncached, cached, output].
+
+    dsh reports usage per model request, on the event that ends a step, and
+    counts cached tokens outside inputTokens. It leaves usage off a step it
+    could not measure in full.
+    """
+    usage = event.get("usage")
+    if event.get("type") != "status" or not isinstance(usage, dict):
+        return
+    for i, key in enumerate(("inputTokens", "cacheReadTokens", "outputTokens")):
+        value = usage.get(key)
+        if isinstance(value, int):
+            total[i] += value
+
+
 def error_text(event: Dict[str, Any]) -> str:
     """The failure a final event reports, or "".
 
@@ -181,6 +197,7 @@ def run_pass(
     recovered = session_id
     errors: List[str] = []
     final_kind: Optional[str] = None
+    tokens = [0, 0, 0]
 
     with tempfile.TemporaryDirectory(prefix="dsh-pass-") as tmp:
         pass_file = os.path.join(tmp, "pass.yml")
@@ -211,11 +228,14 @@ def run_pass(
                     recovered = event["sessionId"]
                 if event.get("type") == "final":
                     final_kind = (event.get("reason") or {}).get("kind")
+                add_usage(tokens, event)
                 text = error_text(event)
                 if text:
                     errors.append(text)
                 for out in format_event(event):
                     log(out, pair=pair)
+            if any(tokens):
+                log(passes.usage_line(*tokens), pair=pair)
             proc.stdout.close()
             rc = proc.wait()
             errfile.seek(0)

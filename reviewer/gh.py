@@ -34,6 +34,8 @@ class PRSnapshot:
     head_oid: str
     updated_at: str
     draft: bool = False
+    # The branch the PR merges into, for telling a base merge from a change.
+    base_ref: str = ""
 
 
 def pr_truthy(value) -> bool:
@@ -123,7 +125,7 @@ def _stage_one_fields(env: Mapping[str, str]) -> str:
     isDraft is asked for only when it decides something, so a run without
     SKIP_DRAFTS sends gh exactly what it sent before the option existed.
     """
-    return "number,labels,headRefOid,updatedAt" + (",isDraft" if skips_drafts(env) else "")
+    return "number,labels,headRefOid,updatedAt,baseRefName" + (",isDraft" if skips_drafts(env) else "")
 
 
 def wants_new(selector: str, env: Mapping[str, str]) -> bool:
@@ -159,7 +161,7 @@ def order_snapshots(snapshots: List[PRSnapshot], env: Mapping[str, str]) -> List
 
 
 def pr_modes(payload: Any, plan_label: str) -> List[PRSnapshot]:
-    """Turn gh --json number,labels,headRefOid,updatedAt[,isDraft] output into snapshots.
+    """Turn gh --json number,labels,headRefOid,updatedAt,baseRefName[,isDraft] output into snapshots.
 
     Accepts an array (gh pr list) or a single object (gh pr view). A PR carrying
     plan_label is plan mode; everything else is code mode, so an operator who
@@ -183,6 +185,7 @@ def pr_modes(payload: Any, plan_label: str) -> List[PRSnapshot]:
             head_oid=entry.get("headRefOid") or "",
             updated_at=entry.get("updatedAt") or "",
             draft=entry.get("isDraft") is True,
+            base_ref=entry.get("baseRefName") or "",
         ))
     return out
 

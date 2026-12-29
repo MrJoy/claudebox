@@ -1629,6 +1629,29 @@ class CycleGateTest(unittest.TestCase):
         self.assertEqual(reviewed, [])
         self.assertIn("holding it until a push or a reply", log)
 
+    def test_main_compares_the_diff_against_the_prs_own_base(self):
+        # Two cycles over one PR whose head moves between them.
+        stamps = [self._snap(age=7200).updated_at, self._snap(age=3600).updated_at]
+        heads = ["a" * 40, "b" * 40]
+        asked = []
+        original = review_loop.diffs.same_change
+        self.addCleanup(setattr, review_loop.diffs, "same_change", original)
+
+        for same, expected in ((True, [12]), (False, [12, 12])):
+            review_loop.diffs.same_change = (
+                lambda cwd, base, old, new, run, same=same: asked.append((base, old, new)) or same)
+            polls = iter(range(2))
+
+            class Moving(list):
+                def __iter__(inner):
+                    n = next(polls)
+                    return iter([gh.PRSnapshot(12, "code", heads[n], stamps[n],
+                                               base_ref="develop")])
+            _, reviewed, log = self._cycle(Moving([1]), MAX_CYCLES="2")
+            self.assertEqual(reviewed, expected)
+            self.assertEqual("leaves its own diff as it was" in log, same)
+        self.assertEqual(set(asked), {("develop", heads[0], heads[1])})
+
     def test_main_with_the_gate_off_never_holds(self):
         snap = gh.PRSnapshot(12, "code", "abcdef1234", self._snap().updated_at)
         _, reviewed, log = self._cycle(
@@ -3419,3 +3442,142 @@ class PhaseTest(unittest.TestCase):
         phase_one = [p for p in group.pairs if p.persona != "sage"]
         self.assertEqual(s.workers_for(group, phase_one), 3)
         self.assertEqual(s.workers_for(group, [Pair(12, "code", "sage")]), 1)
+
+class IdleRotationTest(unittest.TestCase):
+    RT = Pair(12, "code", "red_team")
+    A = signals.Signal("a" * 40, "code", "")
+    B = signals.Signal("b" * 40, "code", "")
+
+    def setUp(self):
+        self.now = 1000.0
+
+    def _sup(self, results=(), idle=7200, **kwargs):
+        return supervisor(results, session_max_idle=idle, clock=lambda: self.now, **kwargs)
+
+    def _cycle(self, s, sig):
+        """Run RT's group once; return the session it was handed, or None."""
+        handed = []
+        inner = s._run_one
+
+        def spy(pair, prompt, session_id):
+            handed.append(session_id)
+            return inner(pair, prompt, session_id)
+        s._run_one = spy
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                s.run_cycle(grouped(self.RT), {12: sig})
+        finally:
+            del s._run_one
+        return handed
+
+    def test_a_recent_session_is_resumed(self):
+        s = self._sup([ok("S1")])
+        self._cycle(s, self.A)
+        self.now += 7199
+        self.assertEqual(self._cycle(s, self.B), ["S1"])
+
+    def test_an_idle_session_is_replaced_and_the_round_goes_on(self):
+        s = self._sup([ok("S1"), ok("S2")])
+        self._cycle(s, self.A)
+        self.now += 7200
+        self.assertEqual(self._cycle(s, self.B), [None])
+        self.assertEqual(s.sessions[self.RT], "S2")
+        self.assertEqual(s.rounds[self.RT], 2)
+        self.assertEqual(s.passes_done[self.RT], 1)
+
+    def test_idling_alone_never_buys_a_review(self):
+        # The gate runs any pair with no session, so a session dropped before
+        # its pair was due would review an unchanged PR.
+        s = self._sup([ok("S1")])
+        self._cycle(s, self.A)
+        self.now += 10 ** 6
+        self.assertEqual(self._cycle(s, self.A), [])
+        self.assertEqual(s.sessions[self.RT], "S1")
+
+    def test_a_session_a_limit_cut_is_resumed_however_long_the_limit_lasts(self):
+        # It may have posted half its findings, and a fresh one would post
+        # them again.
+        s = self._sup([ok("S1"), limited("S1")])
+        self._cycle(s, self.A)
+        self._cycle(s, self.B)
+        self.now += 10 ** 6
+        self.assertEqual(self._cycle(s, self.B), ["S1"])
+
+    def test_zero_turns_it_off(self):
+        s = self._sup([ok("S1")], idle=0)
+        self._cycle(s, self.A)
+        self.now += 10 ** 6
+        self.assertEqual(self._cycle(s, self.B), ["S1"])
+
+    def test_a_fresh_session_is_told_the_commit_it_last_reviewed(self):
+        s = self._sup([ok("S1")])
+        self._cycle(s, self.A)
+        self.assertNotIn("a" * 40, s.system_prompt_for(self.RT))
+        s.sessions.clear()
+        self.assertIn("up to commit " + "a" * 40, s.system_prompt_for(self.RT))
+
+    def test_a_first_review_is_told_nothing(self):
+        self.assertNotIn("up to commit", self._sup().system_prompt_for(self.RT))
+
+
+class CarryUnchangedDiffTest(unittest.TestCase):
+    RT = Pair(12, "code", "red_team")
+    SG = Pair(12, "code", "sage")
+    GROUP = review_loop.Group(12, "code", (RT, SG))
+    OLD = signals.Signal("a" * 40, "code", "t1")
+    NEW = signals.Signal("b" * 40, "code", "t1")
+
+    def _reviewed(self, rt=None, sg=None):
+        s = supervisor([])
+        for pair, sig in ((self.RT, rt or self.OLD), (self.SG, sg or self.OLD)):
+            s.sessions[pair] = "S"
+            s.reviewed[pair] = sig
+        return s
+
+    def test_a_base_merge_runs_nobody(self):
+        s = self._reviewed()
+        line = s.carry_unchanged_diff(12, self.NEW, lambda a, b: True)
+        self.assertIn("bbbbbbb", line)
+        self.assertEqual(s.pairs_to_run(self.GROUP, self.NEW), [])
+        # Said once: the fingerprint has caught up.
+        self.assertIsNone(s.carry_unchanged_diff(12, self.NEW, lambda a, b: True))
+
+    def test_a_real_change_runs_everybody(self):
+        s = self._reviewed()
+        self.assertIsNone(s.carry_unchanged_diff(12, self.NEW, lambda a, b: False))
+        self.assertEqual(s.pairs_to_run(self.GROUP, self.NEW), [self.RT, self.SG])
+
+    def test_a_persona_that_missed_a_real_change_still_runs(self):
+        s = self._reviewed(sg=signals.Signal("c" * 40, "code", "t1"))
+        s.carry_unchanged_diff(12, self.NEW, lambda a, b: a == "a" * 40)
+        self.assertEqual(s.pairs_to_run(self.GROUP, self.NEW), [self.SG])
+
+    def test_a_comment_alongside_the_merge_still_reviews(self):
+        s = self._reviewed()
+        spoke = signals.Signal("b" * 40, "code", "t2")
+        self.assertIsNone(s.carry_unchanged_diff(
+            12, spoke, lambda a, b: self.fail("no need to diff")))
+        self.assertEqual(s.pairs_to_run(self.GROUP, spoke), [self.RT, self.SG])
+
+    def test_an_unmoved_or_unread_pr_costs_no_git(self):
+        s = self._reviewed()
+        for sig in (self.OLD, None):
+            self.assertIsNone(s.carry_unchanged_diff(
+                12, sig, lambda a, b: self.fail("no need to diff")))
+
+    def test_the_restart_hold_survives_a_base_merge(self):
+        s = supervisor([])
+        held = signals.Signal("a" * 40, "code", "", own_head="aaaaaaa", own_head_since="t2")
+        merged = signals.Signal("b" * 40, "code", "", own_head="aaaaaaa", own_head_since="t2")
+        self.assertIsNotNone(s.note_signal(12, held))
+        self.assertIsNotNone(s.carry_unchanged_diff(12, merged, lambda a, b: True))
+        self.assertIsNone(s.note_signal(12, merged))
+        self.assertEqual(s.pairs_to_run(self.GROUP, merged), [])
+
+    def test_a_restart_after_a_skipped_merge_holds(self):
+        # The merge was never reviewed, so no comment names its commit.
+        merged = signals.Signal("b" * 40, "code", "", own_head="aaaaaaa", own_head_since="t2")
+        for same, held in ((True, True), (False, False)):
+            s = supervisor([])
+            line = s.note_signal(12, merged, lambda a, b: same)
+            self.assertEqual(line is not None, held)
