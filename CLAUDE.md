@@ -157,9 +157,9 @@ the revision after each struck again.
 
 `Supervisor.rounds` counts completed passes per pair, whatever session
 they ran in, and `prompts.round_stanza(mode, round)` turns it into a line
-`Supervisor.system_prompt_for` appends after the persona on every
-invocation. Codex is the exception: it gets the line at the end of the task
-prompt (see "Codex as the agent"). Round 1 is the whole PR at a `should-fix` floor, round 2 is
+that goes out on every invocation: at the end of the task prompt under
+Claude and Codex, and after the persona (`Supervisor.system_prompt_for`)
+under dsh. Round 1 is the whole PR at a `should-fix` floor, round 2 is
 the commits since the persona's last review at the same floor, round 3
 and later are `blocking` only with the PR presumed sound. "Since your last
 review" is a procedure the persona runs from its own signed comments and

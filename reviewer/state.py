@@ -44,7 +44,7 @@ class StateStore(ABC):
     def rounds(self) -> MutableMapping[Pair, int]:
         """Completed passes per pair, whatever session they ran in.
 
-        Drives the round ladder in the system prompt. Not reset by rotation or
+        Drives the round ladder. Not reset by rotation or
         by a failed pass: those are about the session, the round is about the
         PR's history with this persona.
         """

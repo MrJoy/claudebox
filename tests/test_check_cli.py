@@ -31,9 +31,11 @@ STUB = textwrap.dedent('''\
     resumed = "--resume" in a
     prompt = a[a.index("--") + 1]
     persona = a[a.index("--append-system-prompt") + 1]
-    if HOW == "forgets-the-persona" and resumed:
+    # "new: x" and "resumed: x" misbehave on that pass alone.
+    here = HOW.split(": ")[-1] if HOW.startswith("resumed: " if resumed else "new: ") else ""
+    if here == "forgets-the-persona":
         persona = ""
-    if HOW == "drops-the-prompt" and resumed:
+    if here == "drops-the-prompt":
         prompt = ""
     record = os.path.join(os.environ["HOME"], "history.json")
     history = []
@@ -42,19 +44,21 @@ STUB = textwrap.dedent('''\
     messages = history + [{{"role": "user", "content": prompt}},
                           {{"role": "user", "content": "a reminder of its own"}}]
     tools = a[a.index("--tools") + 1].split(",") + ["DeferredToolPlaceholder"]
-    if HOW == "offers-more-tools":
+    if here == "offers-more-tools":
         tools.append("Write")
-    if HOW == "offers-no-shell":
-        tools.remove("Bash")
+    if here in ("Bash", "Read"):
+        tools.remove(here)
     def ask(body):
         urllib.request.urlopen(urllib.request.Request(
             os.environ["ANTHROPIC_BASE_URL"] + "/v1/messages", json.dumps(body).encode(),
             {{"content-type": "application/json"}})).read()
     ask({{"messages": [{{"role": "user", "content": "a title, please"}}]}})
-    ask({{"system": [{{"type": "text", "text": "base " + persona}}], "messages": messages,
+    if HOW != "asks-for-nothing":
+      ask({{"system": [{{"type": "text", "text": "base " + persona}}], "messages": messages,
           "tools": [{{"name": t}} for t in tools]}})
     json.dump(messages + [{{"role": "assistant", "content": "ok"}}], open(record, "w"))
-    print(json.dumps({{"type": "system", "session_id": "S1"}}))
+    if HOW != "names-no-session":
+        print(json.dumps({{"type": "system", "session_id": "S1"}}))
 ''')
 
 
@@ -76,14 +80,22 @@ class CheckCliTest(unittest.TestCase):
                          (0, "9.9.9 (Claude Code): suitable for review passes\n"))
 
     def test_an_unsuitable_release_fails_and_says_why(self):
-        for how, why in (
+        cases = [
             ("rejects-a-flag", "a pass exited 1: error: unknown option '--tools'"),
-            ("forgets-the-persona", "a resumed pass does not carry the persona"),
-            ("drops-the-prompt", "a resumed pass does not carry the prompt"),
+            ("names-no-session", "a pass reported no session id to resume"),
+            ("asks-for-nothing", "a pass sent no request that offers tools"),
             ("forgets-the-session", "a resumed pass does not carry the session's history"),
-            ("offers-more-tools", "tools --tools left out: Write"),
-            ("offers-no-shell", "is not offered Bash and Read"),
-        ):
+        ]
+        for name in ("new", "resumed"):
+            cases += [
+                (f"{name}: forgets-the-persona", f"a {name} pass does not carry the persona"),
+                (f"{name}: drops-the-prompt", f"a {name} pass does not carry the prompt"),
+                (f"{name}: offers-more-tools",
+                 f"a {name} pass is offered tools --tools left out: Write"),
+                (f"{name}: Bash", f"a {name} pass is not offered Bash and Read"),
+                (f"{name}: Read", f"a {name} pass is not offered Bash and Read"),
+            ]
+        for how, why in cases:
             with self.subTest(how=how):
                 rc, said = self.run_against(how)
                 self.assertEqual(rc, 1)
