@@ -101,10 +101,10 @@ constraints:
 
   - id: C011
     boundary: "operator prompt overrides"
-    condition: "REVIEW_PROMPT / FOLLOWUP_PROMPT overrides still reach Claude verbatim. Persona identity travels in the system prompt, not by concatenation onto the task prompt."
+    condition: "REVIEW_PROMPT / FOLLOWUP_PROMPT overrides and their PLAN_ counterparts reach the agent verbatim, apart from two additions at the end: WORKTREE_STANZA when that mode's personas run concurrently, and the round line, except under AGENT=dsh. Persona identity travels in the system prompt, not by concatenation onto the task prompt."
     violation: "An operator-supplied prompt arrives modified, breaking a documented guarantee."
     severity: must
-    rationale: "Pre-existing invariant, stated for linear_stanza, _gh_stanza and _test_stanza. Keeping persona identity in --append-system-prompt makes the two concerns orthogonal instead of competing."
+    rationale: "Pre-existing invariant, stated for linear_stanza, _gh_stanza and _test_stanza. Keeping persona identity in --append-system-prompt makes the two concerns orthogonal instead of competing. The round line is an exception the owner approved on 2026-12-29: Claude Code and Codex send a session's first system text on every resume, so a line that changes each round cannot travel there."
     classification_tier: null
     affected_components: ["review-session-runner", "persona-registry"]
 

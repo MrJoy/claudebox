@@ -431,17 +431,6 @@ class ArgvTest(unittest.TestCase):
         self.assertIn("--append-system-prompt", argv)
         self.assertEqual(argv[argv.index("--append-system-prompt") + 1], "you are red team")
 
-    def test_every_pass_turns_off_the_system_prompt_snapshot(self):
-        # On by default, it records the system prompt on a session's first
-        # request and sends that record on every resume, whatever the resume
-        # passes. Every later round would read round 1's line (measured on
-        # 2.1.358). Off on the first pass too, so nothing is recorded.
-        for sid in (None, "S1"):
-            argv = passes.build_argv(sid, "m", "p", ["--strict-mcp-config"], "x")
-            i = argv.index("--system-prompt-snapshot")
-            self.assertEqual(argv[i + 1], "off")
-            self.assertLess(i, argv.index("--"))
-
     def test_double_dash_precedes_the_prompt(self):
         # --mcp-config is variadic, so without the -- the CLI parses the prompt
         # as another config path.

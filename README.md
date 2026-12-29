@@ -195,7 +195,7 @@ A PR nobody has touched since its last review is not re-reviewed. What brings it
 
 The PR is the unit of fan-out because it is what bounds how much of your usage allowance is in flight at any moment: one PR's worth of passes, never the whole candidate list at once. `--max-concurrent-passes N` (or `MAX_CONCURRENT_PASSES`) caps it further, to at most N of a PR's personas at a time; `1` reviews one persona at a time, which is what the reviewer did before this. Nothing is ever killed mid-pass, including when one persona hits a usage limit: a killed pass may have posted some of its findings and not others, so the rest of the PR's personas are left to finish and the cycle ends after them.
 
-> **Concurrency changes what the reviewer is told, and what it can do.** All of a PR's personas share one git working copy, so a persona running `git checkout` would change the diff its siblings are reading mid-review. Two things stop that, and both switch on only when a mode really does run more than one persona at once. The reviewer is told the working copy is shared and to read the change through `gh pr diff`/`gh pr view` rather than writing to it — and that instruction is appended to your `REVIEW_PROMPT`/`FOLLOWUP_PROMPT` override too, the one thing that ever reaches Claude on top of a prompt you supplied. And the working clone's `.git` is made read-only for the whole run, lifted only for the cycle's own `git fetch`, so a persona that tries anyway gets a permission error instead of corrupting the review. `MAX_CONCURRENT_PASSES=1` turns both off, in every mode, whatever your persona lists say.
+> **Concurrency changes what the reviewer is told, and what it can do.** All of a PR's personas share one git working copy, so a persona running `git checkout` would change the diff its siblings are reading mid-review. Two things stop that, and both switch on only when a mode really does run more than one persona at once. The reviewer is told the working copy is shared and to read the change through `gh pr diff`/`gh pr view` rather than writing to it — and that instruction is appended to your `REVIEW_PROMPT`/`FOLLOWUP_PROMPT` override too, one of only two things that ever reach the reviewer on top of a prompt you supplied (the other is a line saying which review round this is). And the working clone's `.git` is made read-only for the whole run, lifted only for the cycle's own `git fetch`, so a persona that tries anyway gets a permission error instead of corrupting the review. `MAX_CONCURRENT_PASSES=1` turns both off, in every mode, whatever your persona lists say.
 
 ```bash
 # Every invocation carries --strict-mcp-config, and --mcp-config as well when a
@@ -206,15 +206,14 @@ The PR is the unit of fan-out because it is what bounds how much of your usage a
 # a (PR, mode, persona) pair's first review — new session
 claude -p --output-format stream-json --verbose --dangerously-skip-permissions \
   --model <REVIEW_MODEL> --append-system-prompt <that persona's prompt> \
-  --system-prompt-snapshot off \
   --strict-mcp-config [--mcp-config ~/mcp.json] \
-  -- <that mode's review prompt, with {{PR}} replaced by the PR number>
+  -- <that mode's review prompt, with {{PR}} replaced by the PR number> <the round line>
 # later cycles — resume that pair's session
 claude -p --resume <that pair's session id> --output-format stream-json --verbose \
   --dangerously-skip-permissions --model <REVIEW_MODEL> \
-  --append-system-prompt <that persona's prompt> --system-prompt-snapshot off \
+  --append-system-prompt <that persona's prompt> \
   --strict-mcp-config [--mcp-config ~/mcp.json] \
-  -- <that mode's followup prompt, with {{PR}} replaced>
+  -- <that mode's followup prompt, with {{PR}} replaced> <the round line>
 ```
 
 Each pass streams as `stream-json`; the reviewer pretty-prints the events live to its log (so `docker logs -f` shows the play-by-play) and takes the session id out of the same stream to resume that pair next cycle. Log lines from inside a pass are prefixed with the pair that produced them, e.g. `[14:22:07] [#12 code/sage] …`.
@@ -227,7 +226,7 @@ The line between them is what each half produces. Building an environment for a 
 
 `MAX_CYCLES` says how many cycles to run before the process exits. Unset or `0` is forever, which is what an unattended container wants; `MAX_CYCLES=1` gives you a single pass over the candidate PRs that you can watch to the end. The launcher has no flag for it, so put it in your env file if you want `./claudebox.sh test` to stop on its own.
 
-`--append-system-prompt` is passed on *both* forms, with `--system-prompt-snapshot off`, and neither is redundant. The text ends with a line saying which round this is, and that line changes every round. Claude Code would otherwise record the first pass's system prompt and send it again on every resume, so round 3 would still be told to review the whole PR as round 1.
+The round line says which review round this is, and it goes at the end of the prompt because Claude Code records the first pass's system prompt and sends it again on every resume. In the system prompt it would tell round 3 to review the whole PR as round 1. Keeping the system prompt the same also lets a resumed pass reuse the provider's prompt cache. `--append-system-prompt` is still passed on *both* forms, since older releases of Claude Code forget it on resume.
 
 A pass that fails on a usage or rate limit is treated differently from one that fails for any other reason: it keeps its session, ends the cycle once the rest of that PR's personas have finished instead of walking the remaining PRs into the same limit, and waits `LIMIT_BACKOFF_SECONDS` (default 1800). Dropping the session there would make the next attempt re-read the whole PR and re-post findings already posted, spending more of the allowance that just ran out.
 
@@ -455,13 +454,13 @@ Optional:
 - `REVIEW_PROMPT` (a (PR, persona) pair's first review, new session; uses the `{{PR}}` token)
 - `FOLLOWUP_PROMPT` (a pair's resumed review; uses the `{{PR}}` token)
 
-  > The default prompts tell the reviewer how to work within the minimized token: pass an explicit `--json` field list to `gh pr view`, and don't use `gh pr checks` at all. Both need a permission a fine-grained PAT can't be granted — a bare `gh pr view` implicitly fetches `statusCheckRollup` and fails outright, which reads like a broken token rather than a missing permission. **If you override `REVIEW_PROMPT`/`FOLLOWUP_PROMPT` you get your text verbatim, so carry those constraints over yourself** (or add them via the `_SUFFIX` variables, which apply to overrides too). Verbatim has one exception with every agent, and a second under `AGENT=codex`, where one line saying which review round this is goes at the very end. The first: when a PR's personas run concurrently, the shared-worktree constraint is appended to your override as well, after your `_SUFFIX`. It is the only thing that is, and `MAX_CONCURRENT_PASSES=1` removes it. CI status is simply unavailable to the reviewer; it judges the code, not the build.
+  > The default prompts tell the reviewer how to work within the minimized token: pass an explicit `--json` field list to `gh pr view`, and don't use `gh pr checks` at all. Both need a permission a fine-grained PAT can't be granted — a bare `gh pr view` implicitly fetches `statusCheckRollup` and fails outright, which reads like a broken token rather than a missing permission. **If you override `REVIEW_PROMPT`/`FOLLOWUP_PROMPT` you get your text verbatim, so carry those constraints over yourself** (or add them via the `_SUFFIX` variables, which apply to overrides too). Verbatim has one exception with every agent, and a second with all but `AGENT=dsh`, where one line saying which review round this is goes at the very end. The first: when a PR's personas run concurrently, the shared-worktree constraint is appended to your override as well, after your `_SUFFIX`, and `MAX_CONCURRENT_PASSES=1` removes it. CI status is simply unavailable to the reviewer; it judges the code, not the build.
   >
   > The defaults name no review topics. They tell each persona to review from its own angle and nothing else, because a topic list in the prompt makes every persona review every topic and post the same findings. Keep that in mind when you write an override: a list of things to look at in your `REVIEW_PROMPT` reaches every persona.
   >
   > Code-mode Adversarial also checks the tests, for a failure mode plain "review the tests" doesn't catch: a PR whose new tests pass unchanged with the production change reverted. Its persona turns that into a procedure it runs per added test. It works out which lines of the non-test change the test depends on, mentally reverts them, and asks whether the test would still pass. It also tries the related mutations (a moved boundary, a negated condition, a deleted error branch, a constant return) and looks for as-implemented smells: assertions that restate the implementation, recompute the expected value the same way the code does, assert a mock's own stubbed return, or freeze current output as a snapshot. It lives in the persona, so overriding the prompt keeps it, and dropping `adversarial` from `PERSONAS` drops it.
 - `REVIEW_PROMPT_SUFFIX` / `FOLLOWUP_PROMPT_SUFFIX` (append extra instructions to the corresponding prompt — default or overridden; also supports the `{{PR}}` token)
-- `PLAN_REVIEW_PROMPT` / `PLAN_FOLLOWUP_PROMPT` and `PLAN_REVIEW_PROMPT_SUFFIX` / `PLAN_FOLLOWUP_PROMPT_SUFFIX` (the plan-mode counterparts of the four above, used for a PR carrying `PLAN_LABEL`; same `{{PR}}` token, same verbatim-override rule and the same shared-worktree exception to it)
+- `PLAN_REVIEW_PROMPT` / `PLAN_FOLLOWUP_PROMPT` and `PLAN_REVIEW_PROMPT_SUFFIX` / `PLAN_FOLLOWUP_PROMPT_SUFFIX` (the plan-mode counterparts of the four above, used for a PR carrying `PLAN_LABEL`; same `{{PR}}` token, same verbatim-override rule and the same two exceptions to it)
 
   > The bare names are code mode, so tuning your code-review prompt never changes what a plan PR is asked. The URLs, ids, credentials and selector values above each have one matched pair of surrounding quotes stripped at startup; the eight prompt variables deliberately do not, because a quote at either end of free text can be exactly what you meant to send. That is an exemption, not a safety net: quote nothing in your env file, since `docker run --env-file` keeps quotes literally and several values here are stripped by nothing at all.
 - `PLAN_LABEL` (default `plan`), the GitHub label that routes a PR to plan mode; see [Two review modes](#two-review-modes)
@@ -483,7 +482,7 @@ Set **exactly one** of these (or pass the matching launcher flag), except that `
 | `PR_ALL=1` | `--all` | all open PRs |
 | `PR_ASSIGNEE=login` | `--assignee login` | open PRs assigned to that user |
 | `PR_AUTHOR=login` | `--author login` | open PRs opened by that user (an app's login carries an `app/` prefix, e.g. `app/dependabot`) |
-| `PR_IDS=12,15,20` | `--prs 12,15,20` | exactly those PR numbers |
+| `PR_IDS=12,15,20` | `--prs 12,15,20` | exactly those PR numbers, each once even if you list it twice |
 | `PR_SEARCH=is:open label:x` | `--search "…"` | PRs matching a gh search query (you control state) |
 | `PR_NEW=1` | `--new` | open PRs created after this container started (cutoff captured once at startup, reset on restart) |
 
@@ -520,7 +519,7 @@ A PR's personas run at the same time, so widening the set costs allowance rather
 
 ### Linear ticket context
 
-Set `LINEAR_API_KEY` and the reviewer also reads the Linear ticket a PR references — its description *and* its comments, where later feedback and revised requirements usually live — and raises divergence from what the ticket asked for as a finding, alongside the usual code findings. Unset, nothing about the review changes. This only happens with the default prompts, though (the plan-mode defaults carry the same Linear stanza): the Linear instructions are appended to those defaults, not injected independently, so if you override either prompt, your prompt runs verbatim (bar the shared-worktree constraint under concurrency) with the Linear MCP server available but no instruction to use it — tell the reviewer yourself to consult the ticket if you want that behavior with a custom prompt. If you just want to add your own instructions on top of the defaults (Linear stanza included), `REVIEW_PROMPT_SUFFIX`/`FOLLOWUP_PROMPT_SUFFIX` are the cleaner route — they append to whichever prompt is in effect instead of replacing it.
+Set `LINEAR_API_KEY` and the reviewer also reads the Linear ticket a PR references — its description *and* its comments, where later feedback and revised requirements usually live — and raises divergence from what the ticket asked for as a finding, alongside the usual code findings. Unset, nothing about the review changes. This only happens with the default prompts, though (the plan-mode defaults carry the same Linear stanza): the Linear instructions are appended to those defaults, not injected independently, so if you override either prompt, your prompt runs verbatim (bar the two additions described under `REVIEW_PROMPT` above) with the Linear MCP server available but no instruction to use it — tell the reviewer yourself to consult the ticket if you want that behavior with a custom prompt. If you just want to add your own instructions on top of the defaults (Linear stanza included), `REVIEW_PROMPT_SUFFIX`/`FOLLOWUP_PROMPT_SUFFIX` are the cleaner route — they append to whichever prompt is in effect instead of replacing it.
 
 Get a key from **Settings → Security & access → Personal API keys**. Linear's MCP server accepts an API key straight through as an `Authorization: Bearer` header ([Linear docs](https://linear.app/docs/mcp)), so there is no interactive OAuth step and the loop stays headless.
 

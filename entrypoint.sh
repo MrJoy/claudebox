@@ -69,8 +69,8 @@ strip_surrounding_quotes \
 # drawn from a fixed vocabulary, where a leading or trailing quote is always
 # operator error. A prompt is free text, so a quote at either end can be exactly
 # what the operator meant to send, and stripping it would edit the prompt behind
-# their back -- against the guarantee that an operator-supplied prompt reaches
-# Claude verbatim.
+# their back -- against the guarantee that nothing in an operator-supplied prompt
+# is changed.
 
 # VOYAGE_API_KEY belongs to kin-mcp alone. Take it out of the environment now,
 # before anything below starts a child: the Workers AI translator and its shim

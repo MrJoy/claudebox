@@ -111,7 +111,8 @@ reports disagreements centrally. claudebox has no aggregation point, so
 disagreement has to be expressed on the PR by one persona replying to another.
 
 Unchanged: the three hardening boundaries, `--strict-mcp-config`, the no-fallback
-rule on models, verbatim delivery of operator-supplied prompts, and bash 3.2
+rule on models, verbatim delivery of operator-supplied prompts
+(C011 lists the two additions), and bash 3.2
 compatibility for the host launcher.
 
 ## Success Shape

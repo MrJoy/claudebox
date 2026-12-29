@@ -36,6 +36,7 @@ RUN mkdir -p /etc/apt/keyrings \
  && rm -rf /var/lib/apt/lists/*
 
 # --- Claude Code CLI -------------------------------------------------------
+# Unpinned, so claude/check_cli.py below tests what got installed.
 RUN npm install -g @anthropic-ai/claude-code
 
 # --- Codex CLI -------------------------------------------------------------
@@ -209,5 +210,11 @@ WORKDIR /home/reviewer
 RUN mkdir -p /home/reviewer/.claude/projects /home/reviewer/.codex \
  && printf '{"hasCompletedOnboarding": true, "bypassPermissionsModeAccepted": true}\n' \
       > /home/reviewer/.claude.json
+
+# Runs a new and a resumed review pass through the installed Claude Code against
+# a local fake API, and fails the build unless both send what a review needs.
+# Down here because it has to run as the reviewer.
+COPY claude/ /opt/claudebox/claude/
+RUN python3 /opt/claudebox/claude/check_cli.py
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
