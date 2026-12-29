@@ -51,8 +51,8 @@ class Signal:
     # claudebox's own comment would re-review the PR after every pass.
     # The commit recorded by the newest MARKER comment that records one, or "".
     own_head: str = field(default="", compare=False)
-    # claudebox's first comment of the round on own_head (see covered_head).
-    # A human comment after it may have landed mid-round.
+    # When claudebox's last word on own_head began (see covered_head). A human
+    # comment after it may have had no answer.
     own_head_since: str = field(default="", compare=False)
     # The branch the PR merged into when this was taken. Outside equality because
     # editing the base branch alone does not buy a review.
@@ -96,21 +96,29 @@ def newest_unsigned(entries: Iterable[Tuple[Optional[str], Optional[str]]]) -> s
 def covered_head(
     entries: Iterable[Tuple[Optional[str], Optional[str], Optional[str]]],
 ) -> Tuple[str, str]:
-    """The commit claudebox last recorded, and the first comment of its round.
+    """The commit claudebox last recorded, and when its last word on it began.
+
+    Everything said before that moment has had its answer. A human comment
+    after it may not have.
 
     Entries are (timestamp, body, commit). The commit is the one the newest
     MARKER entry recording a commit names. Spellings that are prefixes of each
     other are one commit, since a "No findings" names 7 characters where an
     inline comment carries the full oid.
 
-    The round's first comment is the oldest MARKER entry on that commit, or an
+    A supervisor "No findings" on that commit is that moment. It goes up only
+    after a full round during which no comment appeared, so the round started
+    with every earlier reply already there to read.
+
+    Without one it is the round's first comment, since a reply may have landed
+    mid-round: the oldest MARKER entry on that commit, or an
     older one recording no commit -- a top-level finding, which a round can
     post before its first inline one -- that came after claudebox's last
     comment on the commit before. A reply in an old thread records the old
     commit, so only a comment older than the first one on this commit bounds
-    the search. Every rule here can only make the bound earlier, which reviews
-    more and holds less.
+    the search.
     """
+    entries = list(entries)
     own = [
         (stamp, sha if isinstance(sha, str) else "") for stamp, body, sha in entries
         if isinstance(stamp, str) and stamp and is_own(body)
@@ -122,6 +130,14 @@ def covered_head(
 
     def same(sha: str) -> bool:
         return sha.startswith(commit) or commit.startswith(sha)
+
+    # The supervisor's exact text, not any signed comment that says the words:
+    # a persona writing them speaks for itself, not for the round.
+    clean = [stamp for stamp, body, _sha in entries
+             if isinstance(stamp, str) and stamp
+             and (body or "").replace("\r\n", "\n").strip() == no_findings_body(commit)]
+    if clean:
+        return commit, max(clean)
 
     first = min(stamp for stamp, sha in with_commit if same(sha))
     before = max((stamp for stamp, sha in with_commit if not same(sha) and stamp < first),
@@ -167,9 +183,9 @@ def held_at_launch(
         return False
     if not sig.own_head_since or len(sig.own_head) < 7:
         return False
-    # Against the round's FIRST comment, not claudebox's newest: a human who
-    # replied while a round was still posting has had no answer, however many
-    # personas posted after the reply.
+    # Not against claudebox's newest comment: a human who replied while a round
+    # was still posting has had no answer, however many personas posted after
+    # the reply. covered_head has the rule.
     if sig.newest_human and sig.newest_human >= sig.own_head_since:
         return False
     if sig.head_oid.startswith(sig.own_head):

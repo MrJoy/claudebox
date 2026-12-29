@@ -45,6 +45,10 @@ findings. Two changes stop it.
     same second counts as newer);
   - the newest claudebox comment that records a commit names the PR's
     current head.
+  "As new as claudebox's newest" became "as new as the first comment of its
+  round" on PR #29, since a reply can land mid-round. A supervisor "No
+  findings" on the head is the exception and is the bound itself: its round
+  began with every earlier reply already posted.
   Anything else reviews the PR, which is today's behavior. So a missing or
   ambiguous record costs one review. A failed lookup (degraded fingerprint)
   never holds. The record is whatever carries the `-claudebox` marker, which

@@ -378,12 +378,50 @@ class LaunchHoldTest(unittest.TestCase):
         self.assertEqual(signals.covered_head(entries), ("H", "t3"))
 
     def test_short_and_full_spellings_of_a_commit_are_one_commit(self):
-        # An inline finding records the full oid, a "No findings" the first 7.
         entries = [
             ("t1", "x -claudebox (sage)", "abcdef1234567890"),
-            ("t2", signals.no_findings_body("abcdef1234567890"), "abcdef1"),
+            ("t2", "y -claudebox (sage)", "abcdef1"),
         ]
         self.assertEqual(signals.covered_head(entries), ("abcdef1", "t1"))
+
+    def _held(self, entries):
+        head, since = signals.covered_head(entries)
+        return signals.held_at_launch(signals.Signal(
+            self.HEAD, "code", signals.newest_unsigned((s, b) for s, b, _c in entries),
+            own_head=head, own_head_since=since))
+
+    def test_no_findings_answers_the_replies_before_it(self):
+        # Seen on a real PR: findings on the head, replies to them, then a clean
+        # round. Each restart reviewed it again.
+        clean = signals.no_findings_body(self.HEAD)
+        seen = [
+            ("t1", "should-fix: x -claudebox (adversarial)", self.HEAD),
+            ("t2", "Left as it is.", self.HEAD),
+        ]
+        self.assertFalse(self._held(seen))
+        for body in (clean, clean.replace("\n", "\r\n") + "\r\n"):
+            self.assertTrue(self._held(seen + [("t3", body, "abcdef1")]))
+        # A reply after it, or in the same second, still gets a review.
+        for stamp in ("t3", "t4"):
+            self.assertFalse(self._held(
+                seen + [("t3", clean, "abcdef1"), (stamp, "One more thing.", None)]))
+
+    def test_no_findings_on_an_older_commit_answers_nothing_here(self):
+        self.assertFalse(self._held([
+            ("t1", signals.no_findings_body("fffffff"), "fffffff"),
+            ("t2", "should-fix: x -claudebox (sage)", self.HEAD),
+            ("t3", "Why?", None),
+            ("t4", "Because. -claudebox (sage)", self.HEAD),
+        ]))
+
+    def test_only_the_supervisor_speaks_for_the_whole_round(self):
+        for body in ("No findings at abcdef1.\n\n-claudebox (Sage)",
+                     "> No findings at abcdef1.\n\nAre you sure? -claudebox (Supervisor)"):
+            self.assertFalse(self._held([
+                ("t1", "should-fix: x -claudebox (adversarial)", self.HEAD),
+                ("t2", "Left as it is.", None),
+                ("t3", body, "abcdef1"),
+            ]))
 
     def test_a_reply_in_an_old_thread_does_not_move_the_bound(self):
         # A persona answering in a thread opened on an older commit records

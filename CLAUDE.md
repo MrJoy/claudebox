@@ -363,10 +363,14 @@ open PR once per persona. Now `Decider.note_signal` asks
 `signals.held_at_launch` about each PR the first time this process looks it
 up, and holds the PR when the commit recorded on claudebox's newest comment
 that records one is the current head and no unsigned comment is as new as
-the FIRST comment of claudebox's round on that commit. The first, not the
-newest: a human who replied while a round was still posting has had no
+claudebox's last word on that commit. That is the supervisor's "No findings"
+when there is one: it is posted only after a full round in which no comment
+appeared, so that round began with every earlier reply there to read. It has to
+be the supervisor's exact text, since a persona writing the words speaks only
+for itself. With no such comment it is the FIRST comment of claudebox's round,
+not the newest: a human who replied while a round was still posting has had no
 answer, however many personas posted after the reply. `signals.covered_head`
-finds it: the oldest comment on the commit, or an older top-level finding
+finds that one: the oldest comment on the commit, or an older top-level finding
 (which records no commit) posted since claudebox's last comment on the commit
 before, and a 7-character and a full spelling of one commit match. `Signal`
 carries the result in `own_head` and `own_head_since`, filled by
