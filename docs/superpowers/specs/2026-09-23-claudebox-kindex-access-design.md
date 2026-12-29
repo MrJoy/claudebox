@@ -197,6 +197,10 @@ use.
 
 ### 5. Tool surface
 
+*Superseded 2026-12-29: `reviewer/mcp_filter.py` enforces a five-tool allowlist
+in front of kin-mcp for every agent, and there is no deny list. See CLAUDE.md,
+"Read-only kindex access".*
+
 `KINDEX_READ_TOOLS` is a hand-classified set in the supervisor. A tool gets in
 only after reading its body confirms that it does not mutate graph state the
 reviewer would rely on, run a shell command, or call out to an LLM or network

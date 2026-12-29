@@ -1,30 +1,37 @@
-"""A stdio MCP proxy that lets only kindex's read tools through, for AGENT=dsh.
-
-Claude gets the kindex allowlist from --disallowedTools and Codex from
-`enabled_tools`. DeepSeek Harness's MCP client has no setting of either kind
-(measured against dsh 0.3.0-rc.2, docs/superpowers/specs/2026-12-14-dsh-agent-
-design.md), so dsh runs this in place of kin-mcp:
+"""The stdio MCP proxy every agent reaches kindex through.
 
   mcp_filter.py KIN_MCP [ARGS...]
 
-It starts KIN_MCP and relays newline-delimited JSON-RPC both ways, with two
+It starts KIN_MCP and relays newline-delimited JSON-RPC both ways, with three
 changes. A `tools/list` response loses every tool not in
 kindex_tools.READ_TOOLS, so the model is never offered one. A `tools/call` for
 any other name is answered here with an error and never reaches kin-mcp, so a
-model that guesses a write tool's name still cannot call it.
+model that guesses a write tool's name still cannot call it. And the
+`initialize` response loses its `instructions`: kindex's are a guide to
+recording knowledge, which a reviewer cannot do, and the agents put them in
+the prompt of every request.
+
+This is the only filter. Claude Code used to get a deny list and Codex an
+`enabled_tools`, and DeepSeek Harness's client has no setting of either kind;
+one mechanism in front of all three is one thing to get right.
 
 It fails closed: a line that is not JSON is dropped in either direction rather
 than relayed unexamined. It runs on every pass as the reviewer user, so like
 the rest of reviewer/ it must stay root-owned.
 
+It never outlives its client or its server. Either one going away ends the
+other half, since anything left behind holds a slot under --pids-limit.
+
 Standard library only.
 """
 
 import json
+import os
+import signal
 import subprocess
 import sys
 import threading
-from typing import Any, FrozenSet, List, Optional, Set, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 import kindex_tools
 
@@ -32,16 +39,19 @@ import kindex_tools
 # not offer.
 _INVALID_PARAMS = -32602
 
+# How long kin-mcp gets to exit once its stdin closes, and again after SIGTERM.
+_GRACE_SECONDS = 5.0
+
 
 class Filter:
     """The two decisions, kept apart from the pipes so tests can drive them."""
 
     def __init__(self, allowed: FrozenSet[str]):
         self.allowed = allowed
-        # Ids of tools/list requests the client has sent and the server has not
+        # The requests whose answers get edited, by id, that the server has not
         # answered yet. Added before the request is relayed, so the response
         # can never arrive first.
-        self._pending: Set[Any] = set()
+        self._pending: Dict[Any, str] = {}
         self._lock = threading.Lock()
 
     def from_client(self, msg: Any) -> Tuple[Optional[Any], List[Any]]:
@@ -58,9 +68,9 @@ class Filter:
         if not isinstance(msg, dict):
             return None, []
         method = msg.get("method")
-        if method == "tools/list" and "id" in msg:
+        if method in ("initialize", "tools/list") and "id" in msg:
             with self._lock:
-                self._pending.add(_key(msg["id"]))
+                self._pending[_key(msg["id"])] = method
         elif method == "tools/call":
             params = msg.get("params")
             name = params.get("name") if isinstance(params, dict) else None
@@ -76,24 +86,23 @@ class Filter:
         return msg, []
 
     def from_server(self, msg: Any) -> Any:
-        """The server's message with denied tools taken out of a tools/list."""
+        """The server's message, minus denied tools or the server's guide."""
         if isinstance(msg, list):
             return [self.from_server(item) for item in msg]
         if not isinstance(msg, dict) or "method" in msg or "id" not in msg:
             return msg
         with self._lock:
-            key = _key(msg["id"])
-            if key not in self._pending:
-                return msg
-            self._pending.discard(key)
+            method = self._pending.pop(_key(msg["id"]), None)
         result = msg.get("result")
-        if isinstance(result, dict) and isinstance(result.get("tools"), list):
-            result = dict(result)
+        if method is None or not isinstance(result, dict):
+            return msg
+        result = dict(result)
+        if method == "initialize":
+            result.pop("instructions", None)
+        elif isinstance(result.get("tools"), list):
             result["tools"] = [t for t in result["tools"]
                                if isinstance(t, dict) and t.get("name") in self.allowed]
-            msg = dict(msg)
-            msg["result"] = result
-        return msg
+        return dict(msg, result=result)
 
 
 def _key(request_id: Any) -> Any:
@@ -130,35 +139,60 @@ def run(argv: List[str], allowed: FrozenSet[str] = kindex_tools.READ_TOOLS) -> i
                             text=True, encoding="utf-8", errors="replace", bufsize=1)
     assert proc.stdin is not None and proc.stdout is not None
 
-    def pump_server() -> None:
+    # An agent may signal its MCP servers instead of closing their stdin. The
+    # default action would kill this process and leave kin-mcp to notice.
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, lambda *_: proc.terminate())
+
+    def pump_client() -> None:
+        try:
+            for line in stdin:
+                msg = _parse(line)
+                if msg is None:
+                    continue
+                relay, replies = filt.from_client(msg)
+                if relay is not None:
+                    proc.stdin.write(json.dumps(relay, separators=(",", ":")) + "\n")
+                    proc.stdin.flush()
+                for reply in replies:
+                    emit(reply)
+        except OSError:
+            pass  # one side is gone; _stop ends the other
+        _stop(proc)
+
+    # The client is read on the side and the server here, so the server going
+    # away ends the proxy even while the client keeps its pipe open. Otherwise
+    # a client waiting on an answer from a dead kin-mcp would wait forever.
+    threading.Thread(target=pump_client, daemon=True).start()
+    try:
         for line in proc.stdout:
             msg = _parse(line)
             if msg is not None:
                 emit(filt.from_server(msg))
+    except OSError:
+        pass  # the client stopped reading
+    _stop(proc)
+    return proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
 
-    pump = threading.Thread(target=pump_server, daemon=True)
-    pump.start()
-    try:
-        for line in stdin:
-            msg = _parse(line)
-            if msg is None:
-                continue
-            relay, replies = filt.from_client(msg)
-            if relay is not None:
-                proc.stdin.write(json.dumps(relay, separators=(",", ":")) + "\n")
-                proc.stdin.flush()
-            for reply in replies:
-                emit(reply)
-    except BrokenPipeError:
-        pass
+
+def _stop(proc: "subprocess.Popen[str]") -> None:
+    """Close kin-mcp's stdin, which ends it, and insist if it does not."""
+    assert proc.stdin is not None
     try:
         proc.stdin.close()
-    except BrokenPipeError:
+    except OSError:
         pass
-    rc = proc.wait()
-    pump.join()
-    return rc
+    for insist in (proc.terminate, proc.kill):
+        try:
+            proc.wait(_GRACE_SECONDS)
+            return
+        except subprocess.TimeoutExpired:
+            insist()
+    proc.wait()
 
 
 if __name__ == "__main__":
-    sys.exit(run(sys.argv[1:]))
+    # Not sys.exit: when the server ends first, a thread is still blocked
+    # reading stdin, and the interpreter's own shutdown can trip over it. emit
+    # flushes every line, so nothing is left to write.
+    os._exit(run(sys.argv[1:]))

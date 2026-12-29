@@ -159,7 +159,7 @@ Or put `AGENT=dsh` in your env file. It needs `OLLAMA_API_KEY`, the same key the
 
 - **A developer preview.** dsh promises breaking changes between releases and says it has had no security audit. The image pins it (`DSH_VERSION`), and the container, the unprivileged user and the scoped token stay the safety boundaries, as they are for the other agents.
 - **The reviewed repo stays out of its instructions.** Out of the box dsh loads a repo's `AGENTS.md`, `CLAUDE.md` and skill folders. claudebox turns all of those off, and turns off dsh's telemetry and its reporting to DeepSeek, through a patch baked into the image. The build fails if a dsh upgrade renames any plugin the patch turns off.
-- **kindex and Linear work.** dsh has no way to limit an MCP server's tools, so kin-mcp runs behind a small filter that offers only kindex's read tools and refuses the rest. If a server fails to start, the pass carries on without it and the log says so.
+- **kindex and Linear work.** A mounted kindex store and `LINEAR_API_KEY` behave as they do under Claude. If a server fails to start, the pass carries on without it and the log says so.
 - **`gh` is signed in through its config file.** dsh strips tokens from the environment of every shell it runs, `GITHUB_TOKEN` included, so the entrypoint stores the token in `gh`'s own config. `gh` checks a token as it saves it, so a classic token needs the `read:org` scope. Fine-grained tokens have no scopes to check.
 
 ## How it works
@@ -532,6 +532,8 @@ The entrypoint writes the key into a generated MCP config at `$HOME/mcp.json` (m
 ### kindex knowledge graph
 
 If the reviewed repo has a [kindex](https://github.com/jmcentire/kindex) knowledge graph on the host, the reviewer gets a read-only copy of it: recorded decisions, constraints, open questions, prior findings, searchable through the kindex MCP tools alongside Linear. It's on **by default** whenever `kin` is on your `PATH` and you're mounting a repo: `claudebox.sh` resolves the store the same way kindex itself would for that repo, mounts the store itself read-only, and the container makes its own private copy before it refreshes each review cycle. `--no-repo` skips this resolution, since there's no repo to resolve it against; give `--kindex-profile` or `--kindex-dir` to name a store anyway.
+
+Reviewers get five kindex tools, whichever agent runs them: `search`, `show`, `list_nodes`, `changelog` and `ask`. kindex runs behind a small filter that offers those and refuses everything else, so a reviewer can't record anything, even in its own copy.
 
 **The exposure: reviewers can read the whole resolved store, and can post anything they read there onto a PR.** kindex has no per-PR or per-persona scoping, and nothing here adds one. The reviewer's write channel is PR comments, so whatever's in the graph can end up in a comment on a possibly-public PR. How well that's contained comes down to how you've partitioned kindex profiles on your host; a repo that falls back to your default profile exposes everything in it.
 

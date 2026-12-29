@@ -13,6 +13,9 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 # has two call sites: the pre-flight --check below, and the exec that hands off
 # to it at the end.
 SUPERVISOR_MAIN=/opt/claudebox/reviewer/review_loop.py
+# What each agent runs in place of kin-mcp. It starts kin-mcp itself and offers
+# only kindex_tools.READ_TOOLS.
+MCP_FILTER="$(dirname "$SUPERVISOR_MAIN")/mcp_filter.py"
 
 # True (exit 0) when $1 is a truthy flag value: 1 / true / yes (any case).
 # Kept here rather than with the PR selectors it was written for: those moved to
@@ -146,8 +149,9 @@ write_mcp_config() {
   [ -n "${LINEAR_API_KEY:-}" ] || [ "${KINDEX_ENABLED:-}" = 1 ] || return 1
   ( umask 077
     LINEAR_API_KEY="${LINEAR_API_KEY:-}" KINDEX_ENABLED="${KINDEX_ENABLED:-}" \
-    VOYAGE_API_KEY="$voyage_api_key" \
-    KINDEX_MCP_BIN="$KINDEX_MCP_BIN" jq -n '{
+    VOYAGE_API_KEY="$voyage_api_key" KINDEX_MCP_BIN="$KINDEX_MCP_BIN" \
+    PYTHON="$(command -v python3)" MCP_FILTER="$MCP_FILTER" \
+    jq -n '{
       mcpServers: (
         (if env.LINEAR_API_KEY != "" then {
           linear: {
@@ -159,8 +163,8 @@ write_mcp_config() {
         + (if env.KINDEX_ENABLED == "1" then {
           kindex: {
             type: "stdio",
-            command: env.KINDEX_MCP_BIN,
-            args: [],
+            command: env.PYTHON,
+            args: [env.MCP_FILTER, env.KINDEX_MCP_BIN],
             env: ({ KIN_PROFILE: "claudebox" }
               + (if env.VOYAGE_API_KEY != ""
                  then { VOYAGE_API_KEY: env.VOYAGE_API_KEY } else {} end))
@@ -197,17 +201,15 @@ write_codex_mcp_keys() {
 # AGENT=dsh counterpart of write_mcp_config: the same two servers, written as a
 # dsh patch that inserts MCP client entries. JSON is YAML, so jq writes it, and
 # the keys come in through env.* rather than --arg, as for mcp.json, so they
-# never reach an argv. kin-mcp runs behind mcp_filter.py, which lets through
-# kindex_tools.READ_TOOLS and nothing else, because dsh has no tool allowlist of
-# its own. failOnStartupError does not fail the run (measured); it is what makes
-# dsh name a server that did not start, which dsh_pass.py turns into a WARN.
-# Returns 1 when there is nothing to write.
+# never reach an argv. failOnStartupError does not fail the run (measured); it is
+# what makes dsh name a server that did not start, which dsh_pass.py turns into
+# a WARN. Returns 1 when there is nothing to write.
 write_dsh_mcp_patch() {
   [ -n "$linear_api_key" ] || [ "${KINDEX_ENABLED:-}" = 1 ] || return 1
   ( umask 077
     LINEAR_API_KEY="$linear_api_key" KINDEX_ENABLED="${KINDEX_ENABLED:-}" \
     VOYAGE_API_KEY="$voyage_api_key" KINDEX_MCP_BIN="$KINDEX_MCP_BIN" \
-    PYTHON="$(command -v python3)" MCP_FILTER="$(dirname "$SUPERVISOR_MAIN")/mcp_filter.py" \
+    PYTHON="$(command -v python3)" MCP_FILTER="$MCP_FILTER" \
     jq -n '[{insert: (
       (if env.LINEAR_API_KEY != "" then [{
         id: "mcp-linear",

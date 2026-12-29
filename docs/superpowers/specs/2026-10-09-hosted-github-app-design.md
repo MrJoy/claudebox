@@ -790,8 +790,8 @@ carries the rest: which repos share the org store, the Voyage key, and per
 store the embedding configuration recorded at push time, so the worker's
 `kin.yaml` matches it and `ensure_vec_table` keeps the copy's vectors.
 
-In the worker, `kin-mcp` serves the snapshot with `--disallowedTools` built
-from `kindex_tools.READ_TOOLS`, as today.
+In the worker, `kin-mcp` serves the snapshot behind `mcp_filter.py`, which
+offers only `kindex_tools.READ_TOOLS`, as today.
 
 ## Visibility
 

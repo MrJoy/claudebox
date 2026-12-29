@@ -213,11 +213,10 @@ chmod +x "$BIN"/*
 # refuses it the way a too-new schema would.
 KSRC="$WORK/kindex-src"; mkdir -p "$KSRC"
 "$REAL_PYTHON3" -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)'); c.commit()" "$KSRC/kindex.db"
-printf 'add\nsearch\nshow\n' >"$WORK/kindex-tools.txt"
 printf '#!/bin/sh\nexit 0\n' >"$BIN/kindex-python"
 printf '#!/bin/sh\necho "SchemaMigrationPending: schema 16 is newer than 15" >&2\nexit 1\n' >"$BIN/kindex-python-refuses"
 chmod +x "$BIN/kindex-python" "$BIN/kindex-python-refuses"
-KINDEX_ON=(KINDEX_SRC="$KSRC" KINDEX_PYTHON="$BIN/kindex-python" KINDEX_TOOLS_FILE="$WORK/kindex-tools.txt" KINDEX_MCP_BIN=/opt/kindex/bin/kin-mcp)
+KINDEX_ON=(KINDEX_SRC="$KSRC" KINDEX_PYTHON="$BIN/kindex-python" KINDEX_MCP_BIN=/opt/kindex/bin/kin-mcp)
 
 PASS=0; FAIL=0; SKIP=0
 FAILED_LABELS=""
@@ -785,22 +784,24 @@ wires "prompt: a suffix appends to an override" \
 # A store mounted at KINDEX_SRC is snapshotted by the supervisor and served by
 # kin-mcp under the fixed container profile `claudebox`. KIN_PROFILE in the
 # server's env is what outranks the `profile:` key a reviewed repo's tracked
-# .kin/config may carry. Only the read tools survive --disallowedTools.
-wires "kindex: a mounted store wires the server, the profile, and the deny list" \
+# .kin/config may carry. kin-mcp never faces an agent itself: mcp_filter.py runs
+# in front of it and is what holds the reviewer to the read tools.
+wires "kindex: a mounted store wires the filter in front of kin-mcp, and the profile" \
   PROVIDER=ollama OLLAMA_API_KEY=k "${KINDEX_ON[@]}" \
-  -- 'MCP:"kindex":{"type":"stdio","command":"/opt/kindex/bin/kin-mcp","args":[],"env":{"KIN_PROFILE":"claudebox"}}' \
+  -- 'MCP:/python3","args":["/opt/claudebox/reviewer/mcp_filter.py","/opt/kindex/bin/kin-mcp"],"env":{"KIN_PROFILE":"claudebox"}}' \
+     'MCP:"kindex":{"type":"stdio","command":"/' \
+     'NOMCP:"command":"/opt/kindex/bin/kin-mcp"' \
      'KINY:"default_profile":"claudebox"' \
      "KINY:\"data_dir\":\"$WORK/home/kindex\"" \
-     'ARGV:--disallowedTools mcp__kindex__add' \
-     NOARGV:'mcp__kindex__search' \
+     NOARGV:'--disallowedTools' \
      ARGV:'kindex knowledge graph' \
      LOG:'kindex MCP enabled'
 wires "kindex: no store means no server, no flag, no stanza" \
   PROVIDER=ollama OLLAMA_API_KEY=k \
-  -- 'NOMCP:"kindex"' NOARGV:'--disallowedTools' NOARGV:'kindex knowledge graph'
+  -- 'NOMCP:"kindex"' NOARGV:'kindex knowledge graph'
 wires "kindex: an env-file KINDEX_ENABLED without a store does nothing" \
   PROVIDER=ollama OLLAMA_API_KEY=k KINDEX_ENABLED=1 KINDEX_SRC="$WORK/nonexistent" \
-  -- NOARGV:'kindex knowledge graph' NOARGV:'--disallowedTools'
+  -- NOARGV:'kindex knowledge graph'
 wires "kindex: alongside Linear, both servers are wired" \
   PROVIDER=ollama OLLAMA_API_KEY=k LINEAR_API_KEY=lin_x "${KINDEX_ON[@]}" \
   -- 'MCP:"linear":{"type":"http"' 'MCP:"kindex":{"type":"stdio"' LOG:'Linear MCP enabled'

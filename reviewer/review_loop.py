@@ -1014,7 +1014,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         # promised the tools. The usual cause is a host kindex newer than the
         # image's, which a rebuild fixes.
         snapshotter = None
-        kindex_deny: List[str] = []
         if env.get("KINDEX_ENABLED") == "1":
             snapshotter = graph_snapshot.Snapshotter(
                 src=_required(env, "KINDEX_SRC"),
@@ -1029,11 +1028,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     "than the image's, rebuild with `claudebox.sh build`, which pins "
                     "the image to the host's version; or run with --no-kindex."
                 )
-            # Claude only: Codex has enabled_tools, and dsh runs kin-mcp
-            # behind mcp_filter.py, which allows READ_TOOLS itself.
-            if agent == "claude":
-                kindex_deny = kindex_tools.deny_args(
-                    env.get("KINDEX_TOOLS_FILE") or "/opt/kindex/tools.txt")
             log("kindex: read-only snapshot of the host store ready; "
                 f"{len(kindex_tools.READ_TOOLS)} read tools allowed.")
 
@@ -1058,9 +1052,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         mcp_config = env.get("MCP_CONFIG_FILE", "")
         if mcp_config and os.path.isfile(mcp_config):
             mcp_args += ["--mcp-config", mcp_config]
-            # Only behind a config that exists: the deny list names kindex's
-            # tools, and there is no kindex server without the file.
-            mcp_args += kindex_deny
 
     supervisor = Supervisor(
         personas=persona_ids,

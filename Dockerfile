@@ -107,9 +107,8 @@ ENV LITELLM_BIN=/opt/litellm/bin/litellm \
 # it. `claudebox.sh build` passes the host's `kin --version` here, so the image
 # opens the schema the host writes; this default is for builds with no host kin.
 #
-# tools.txt is every MCP tool this version registers. reviewer/kindex_tools.py
-# denies all of them except a hand-classified read set, so a tool a bump adds
-# is denied until someone classifies it. The dump runs with a throwaway HOME:
+# tools.txt is every MCP tool this version registers, for the check further down
+# that reviewer/kindex_tools.py still names real ones. The dump runs with a throwaway HOME:
 # importing the server must not touch a real store, and there is none here.
 #
 # The vectors extra is sqlite-vec. kindex runs vector search only when it can
@@ -142,8 +141,7 @@ RUN UV_PYTHON_INSTALL_DIR=/opt/kindex-python \
  && rm -rf /tmp/kindex-build \
  && find /opt/kindex -name '__pycache__' -type d -prune -exec rm -rf {} +
 ENV KINDEX_PYTHON=/opt/kindex/bin/python \
-    KINDEX_MCP_BIN=/opt/kindex/bin/kin-mcp \
-    KINDEX_TOOLS_FILE=/opt/kindex/tools.txt
+    KINDEX_MCP_BIN=/opt/kindex/bin/kin-mcp
 
 # --- Non-root user ---------------------------------------------------------
 # Claude Code refuses --dangerously-skip-permissions when running as root, so
@@ -183,7 +181,7 @@ COPY --chown=reviewer:reviewer personas/ /opt/claudebox/personas/
 # supervisor would be a persistence vector across restarts.
 COPY reviewer/ /opt/claudebox/reviewer/
 # Every tool the allowlist names must still exist in the pinned kindex. A read
-# tool renamed by a bump would otherwise be denied by omission, silently.
+# tool renamed by a bump would otherwise be filtered out without a word.
 RUN python3 -c 'import sys; sys.path.insert(0, "/opt/claudebox/reviewer"); import kindex_tools; have = set(open("/opt/kindex/tools.txt").read().split()); gone = sorted(kindex_tools.READ_TOOLS - have); sys.exit("kindex_tools.READ_TOOLS names tools this kindex lacks: " + ", ".join(gone) if gone else 0)'
 # The hardening patch every dsh pass gets first. Root-owned, so a pass cannot
 # edit it. dsh only warns about a patch entry it does not recognize, so the
