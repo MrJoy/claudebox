@@ -3113,8 +3113,8 @@ class NoFindingsTest(unittest.TestCase):
             self.lookups.append(pr)
             return queue.pop(0) if queue else None
 
-        def post(pr, head):
-            self.posts.append((pr, head))
+        def post(pr, head, new):
+            self.posts.append((pr, head, "new" if new else "clean"))
             return post_ok
         return dict(own_comments=own_comments, post_no_findings=post)
 
@@ -3127,7 +3127,7 @@ class NoFindingsTest(unittest.TestCase):
     def test_posts_when_all_succeed_and_nothing_new(self):
         s = supervisor([ok(), ok("S2")], **self.wire(self.BEFORE, self.BEFORE))
         _, log = self.cycle(s)
-        self.assertEqual(self.posts, [(12, "abcdef1234")])
+        self.assertEqual(self.posts, [(12, "abcdef1234", "clean")])
         self.assertIn("PR #12: no findings; posted the supervisor's comment.", log)
 
     def test_no_post_when_a_persona_posted(self):
@@ -3136,6 +3136,63 @@ class NoFindingsTest(unittest.TestCase):
         self.cycle(s)
         self.assertEqual(self.posts, [])
         self.assertEqual(self.lookups, [12, 12])
+
+    def own(self, *new, replies=(), **kw):
+        """BEFORE plus these ids, of which `replies` are signed thread replies."""
+        return replace(
+            self.BEFORE, comment_ids=self.BEFORE.comment_ids | set(new) | set(replies),
+            reply_ids=frozenset(replies), **kw)
+
+    def test_a_round_that_only_replied_says_no_new_findings(self):
+        s = supervisor([ok(), ok("S2")],
+                       **self.wire(self.BEFORE, self.own(replies=["i:8", "i:9"])))
+        _, log = self.cycle(s)
+        self.assertEqual(self.posts, [(12, "abcdef1234", "new")])
+        self.assertIn("PR #12: no new findings; posted the supervisor's comment.", log)
+        self.assertEqual(self.lookups, [12, 12])
+
+    def test_a_reply_beside_any_other_comment_stays_silent(self):
+        for other in ("i:10", "c:10", "r:10"):
+            with self.subTest(other=other):
+                self.posts.clear()
+                s = supervisor([ok(), ok("S2")], **self.wire(
+                    self.BEFORE, self.own(other, replies=["i:9"])))
+                self.cycle(s)
+                self.assertEqual(self.posts, [])
+
+    def test_a_clean_round_answers_a_human_who_spoke_since(self):
+        asked = self.own(posted_for_head=True, human_since=True)
+        for after in (asked, self.own(replies=["i:9"], posted_for_head=True,
+                                      human_since=True)):
+            with self.subTest(after=after):
+                self.posts.clear()
+                s = supervisor([ok(), ok("S2")], **self.wire(asked, after))
+                self.cycle(s)
+                self.assertEqual(self.posts, [(12, "abcdef1234", "new")])
+
+    def test_a_human_who_spoke_mid_round_keeps_it_silent(self):
+        # The round never saw that comment, and the next poll starts one that
+        # will, even when an earlier comment is still waiting for its answer.
+        asked = self.own(posted_for_head=True, human_since=True)
+        s = supervisor([ok(), ok("S2")], **self.wire(
+            asked, self.own("i:9", posted_for_head=True, human_since=True)))
+        self.cycle(s)
+        self.assertEqual(self.posts, [])
+
+    def test_replies_in_a_repeat_round_nobody_prompted_stay_silent(self):
+        s = supervisor([ok(), ok("S2")], **self.wire(
+            self.own(posted_for_head=True),
+            self.own(replies=["i:9"], posted_for_head=True)))
+        self.cycle(s)
+        self.assertEqual(self.posts, [])
+
+    def test_a_push_mid_round_does_not_repeat_the_comment(self):
+        # What was said is judged against the head the personas were handed.
+        s = supervisor([ok(), ok("S2")], **self.wire(
+            self.own(posted_for_head=True),
+            replace(self.BEFORE, head_oid="fffffff999")))
+        self.cycle(s)
+        self.assertEqual(self.posts, [])
 
     def test_no_duplicate_when_one_already_names_this_head(self):
         # With the gate off every poll is a full round, and a quiet PR would
@@ -3204,7 +3261,7 @@ class NoFindingsTest(unittest.TestCase):
             **self.wire(self.BEFORE, self.BEFORE))
         s.rounds[Pair(12, "plan", "sage")] = 1
         self.cycle(s, s.build_groups([(12, "plan")]))
-        self.assertEqual(self.posts, [(12, "abcdef1234")])
+        self.assertEqual(self.posts, [(12, "abcdef1234", "clean")])
 
     def test_without_the_callables_nothing_is_looked_up(self):
         s = supervisor([ok(), ok("S2")])

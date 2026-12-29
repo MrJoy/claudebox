@@ -339,8 +339,15 @@ class LaunchHoldTest(unittest.TestCase):
         self.assertTrue(signals.is_own(body))
         self.assertEqual(signals.no_findings_head(body), "abcdef1")
 
+    def test_no_new_findings_body_round_trips(self):
+        body = signals.no_new_findings_body(self.HEAD)
+        self.assertEqual(body, "No new findings at abcdef1.\n\n-claudebox (Supervisor)")
+        self.assertTrue(signals.is_own(body))
+        self.assertEqual(signals.no_findings_head(body), "abcdef1")
+
     def test_no_findings_head_ignores_unsigned_text(self):
         self.assertEqual(signals.no_findings_head("No findings at abcdef1."), "")
+        self.assertEqual(signals.no_findings_head("No new findings at abcdef1."), "")
         self.assertEqual(signals.no_findings_head(None), "")
 
     def test_covered_head_takes_commit_from_newest_entry_that_has_one(self):
@@ -402,18 +409,41 @@ class LaunchHoldTest(unittest.TestCase):
     def test_no_findings_answers_the_replies_before_it(self):
         # Seen on a real PR: findings on the head, replies to them, then a clean
         # round. Each restart reviewed it again.
-        clean = signals.no_findings_body(self.HEAD)
         seen = [
             ("t1", "should-fix: x -claudebox (adversarial)", self.HEAD),
             ("t2", "Left as it is.", self.HEAD),
         ]
         self.assertFalse(self._held(seen))
-        for body in (clean, clean.replace("\n", "\r\n") + "\r\n"):
-            self.assertTrue(self._held(seen + [("t3", body, "abcdef1")]))
-        # A reply after it, or in the same second, still gets a review.
-        for stamp in ("t3", "t4"):
-            self.assertFalse(self._held(
-                seen + [("t3", clean, "abcdef1"), (stamp, "One more thing.", None)]))
+        for clean in (signals.no_findings_body(self.HEAD),
+                      signals.no_new_findings_body(self.HEAD)):
+            with self.subTest(clean=clean):
+                for body in (clean, clean.replace("\n", "\r\n") + "\r\n"):
+                    self.assertTrue(self._held(seen + [("t3", body, "abcdef1")]))
+                # A reply after it, or in the same second, still gets a review.
+                for stamp in ("t3", "t4"):
+                    self.assertFalse(self._held(seen + [
+                        ("t3", clean, "abcdef1"), (stamp, "One more thing.", None)]))
+
+    def test_a_second_clean_round_answers_a_reply_to_the_first(self):
+        seen = [
+            ("t1", signals.no_findings_body(self.HEAD), "abcdef1"),
+            ("t2", "What about the empty case?", None),
+        ]
+        self.assertFalse(self._held(seen))
+        self.assertTrue(self._held(
+            seen + [("t3", signals.no_new_findings_body(self.HEAD), "abcdef1")]))
+
+    def test_a_round_that_only_replied_in_old_threads_is_held(self):
+        # The replies record the commit their threads were opened on, so the
+        # supervisor's comment is the only one that names the head.
+        seen = [
+            ("t1", "should-fix: x -claudebox (sage)", "0ld0ld0ld0"),
+            ("t2", "Fixed in abcdef1.", "0ld0ld0ld0"),
+            ("t3", "Agreed. -claudebox (sage)", "0ld0ld0ld0"),
+        ]
+        self.assertFalse(self._held(seen))
+        self.assertTrue(self._held(
+            seen + [("t4", signals.no_new_findings_body(self.HEAD), "abcdef1")]))
 
     def test_no_findings_on_an_older_commit_answers_nothing_here(self):
         # After the reply, so taking it as the bound would hold the PR.
@@ -423,9 +453,16 @@ class LaunchHoldTest(unittest.TestCase):
             ("t3", signals.no_findings_body("fffffff"), "fffffff"),
             ("t4", "Because. -claudebox (sage)", self.HEAD),
         ]))
+        self.assertFalse(self._held([
+            ("t1", "should-fix: x -claudebox (sage)", self.HEAD),
+            ("t2", "Why?", None),
+            ("t3", signals.no_new_findings_body("fffffff"), "fffffff"),
+            ("t4", "Because. -claudebox (sage)", self.HEAD),
+        ]))
 
     def test_only_the_supervisor_speaks_for_the_whole_round(self):
         for body in ("No findings at abcdef1.\n\n-claudebox (Sage)",
+                     "No new findings at abcdef1.\n\n-claudebox (Sage)",
                      "> No findings at abcdef1.\n\nAre you sure? -claudebox (Supervisor)"):
             self.assertFalse(self._held([
                 ("t1", "should-fix: x -claudebox (adversarial)", self.HEAD),

@@ -47,8 +47,8 @@ findings. Two changes stop it.
     current head.
   "As new as claudebox's newest" became "as new as the first comment of its
   round" on PR #29, since a reply can land mid-round. A supervisor "No
-  findings" on the head is the exception and is the bound itself: its round
-  began with every earlier reply already posted.
+  findings" or "No new findings" on the head is the exception and is the bound
+  itself: its round began with every earlier reply already posted.
   Anything else reviews the PR, which is today's behavior. So a missing or
   ambiguous record costs one review. A failed lookup (degraded fingerprint)
   never holds. Since 2026-12-29 the first one doesn't decide anything either:
@@ -70,7 +70,18 @@ findings. Two changes stop it.
     no comment);
   - a GitHub lookup just before the group and another just after it both
     succeeded, and the second shows no claudebox-signed comment, review or
-    inline comment that the first did not. Thread replies count as posting.
+    inline comment that the first did not. Thread replies count as posting
+    (changed 2026-12-29, next item).
+- **"No new findings", when it posts (added 2026-12-29).** The same
+  conditions, with two changes. Signed replies inside threads no longer stop
+  the comment, and once the supervisor has spoken for the head it speaks again
+  only if an unsigned comment is as new as its last one. Either way the text is
+  `No new findings at <first 7 of the head>.`, which doesn't claim the PR is
+  clean. Still silent: a new finding, a signed conversation comment, an
+  unsigned comment that arrived mid-round, and a repeat round nobody prompted.
+  The restart hold reads both texts the same way. Before this, a round that
+  only replied left nothing naming the head, and a reply answered by a second
+  clean round left nothing newer than itself, so a restart reviewed both again.
 - **"No findings", what it says.** `No findings at <first 7 of the head>.`,
   a blank line, `-claudebox (Supervisor)`. The head is the one the lookup
   before the group saw. The marker makes the change gate treat it as

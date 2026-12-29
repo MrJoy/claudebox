@@ -419,7 +419,7 @@ def _entries(view: Mapping[str, Any], inline: List[Any]):
     The commit is the one a comment records: an inline comment's
     original_commit_id (the commit it was posted on, where commit_id follows
     the line to later commits), a review's commit, and for a conversation
-    comment only the head a supervisor "No findings" names. Ids carry a prefix
+    comment only the head the supervisor's comment names. Ids carry a prefix
     per kind, since the three kinds number independently.
     """
     out = []
@@ -477,10 +477,15 @@ class OwnComments:
     # forgot its signature has still posted, and so has a human mid-round;
     # either way "No findings" would read wrong beside it.
     comment_ids: FrozenSet[str]
-    # True when a supervisor "No findings" already names this head, so a
-    # repeat round (gate off, a session rotation, an unanswered "thanks")
-    # does not post the same comment again.
+    # True when the supervisor's comment already names this head, so a repeat
+    # round nobody prompted (gate off, a session rotation) does not post again.
     posted_for_head: bool
+    # True when a human has commented since that comment, so the next round
+    # answers them and its result is worth saying again.
+    human_since: bool = False
+    # The signed ones among comment_ids that answer inside a thread. A signed
+    # comment anywhere else may be a finding.
+    reply_ids: FrozenSet[str] = frozenset()
 
 
 def own_comments(number: int, env: Mapping[str, str],
@@ -498,22 +503,31 @@ def own_comments(number: int, env: Mapping[str, str],
     if not isinstance(head, str) or not head:
         return None
     entries = _entries(*fetched)
-    posted = any(
-        i.startswith("c:") and sha and head.startswith(sha)
-        for i, _stamp, _body, sha in entries
-    )
+    said = [(stamp, body) for _i, stamp, body, _sha in entries]
+    spoke = signals.supervisor_spoke(said, head)
     return OwnComments(
         head_oid=head,
         comment_ids=frozenset(i for i, *_rest in entries),
-        posted_for_head=posted,
+        posted_for_head=bool(spoke),
+        # The same second counts as since, as it does for the restart hold.
+        human_since=bool(spoke) and signals.newest_unsigned(said) >= spoke,
+        reply_ids=frozenset(
+            f"i:{c.get('id')}" for c in fetched[1]
+            if isinstance(c, dict) and c.get("in_reply_to_id")
+            and signals.is_own(c.get("body"))),
     )
 
 
 def post_no_findings(number: int, head_oid: str, env: Mapping[str, str],
+                     new: bool = False,
                      run: Callable[..., Any] = subprocess.run) -> bool:
-    """Post the supervisor's "No findings" comment. True when gh accepted it."""
+    """Post the supervisor's comment. True when gh accepted it.
+
+    `new` picks "No new findings" over "No findings".
+    """
+    body = signals.no_new_findings_body if new else signals.no_findings_body
     argv = ["gh", "pr", "comment", str(number), "-R", env["GITHUB_REPOSITORY"],
-            "--body", signals.no_findings_body(head_oid)]
+            "--body", body(head_oid)]
     try:
         result = run(argv, capture_output=True, text=True, check=False)
     except OSError as exc:

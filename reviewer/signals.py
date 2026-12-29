@@ -28,7 +28,7 @@ _OFF = ("0", "false", "no", "off")
 # so the change gate reads it as claudebox's own like any persona's finding.
 SUPERVISOR_SIGNATURE = "-claudebox (Supervisor)"
 
-_NO_FINDINGS_RE = re.compile(r"No findings at ([0-9a-f]{7,40})\.")
+_NO_FINDINGS_RE = re.compile(r"No (?:new )?findings at ([0-9a-f]{7,40})\.")
 
 
 @dataclass(frozen=True)
@@ -106,9 +106,11 @@ def covered_head(
     other are one commit, since a "No findings" names 7 characters where an
     inline comment carries the full oid.
 
-    A supervisor "No findings" on that commit is that moment. It goes up only
-    after a full round during which no comment appeared, so the round started
-    with every earlier reply already there to read.
+    The supervisor's comment on that commit is that moment, "No findings" or
+    "No new findings". It goes up only after a full round during which nobody
+    but claudebox commented, so the round started with every earlier reply
+    already there to read. After a round that only answered in old threads it
+    is also the one comment that names the commit.
 
     Without one it is the round's first comment, since a reply may have landed
     mid-round: the oldest MARKER entry on that commit, or an
@@ -131,13 +133,9 @@ def covered_head(
     def same(sha: str) -> bool:
         return sha.startswith(commit) or commit.startswith(sha)
 
-    # The supervisor's exact text, not any signed comment that says the words:
-    # a persona writing them speaks for itself, not for the round.
-    clean = [stamp for stamp, body, _sha in entries
-             if isinstance(stamp, str) and stamp
-             and (body or "").replace("\r\n", "\n").strip() == no_findings_body(commit)]
-    if clean:
-        return commit, max(clean)
+    spoke = supervisor_spoke(((stamp, body) for stamp, body, _sha in entries), commit)
+    if spoke:
+        return commit, spoke
 
     first = min(stamp for stamp, sha in with_commit if same(sha))
     before = max((stamp for stamp, sha in with_commit if not same(sha) and stamp < first),
@@ -151,8 +149,31 @@ def no_findings_body(head_oid: str) -> str:
     return f"No findings at {head_oid[:7]}.\n\n{SUPERVISOR_SIGNATURE}"
 
 
+def no_new_findings_body(head_oid: str) -> str:
+    """The comment for a round that answered somebody and found nothing more.
+
+    It doesn't say the PR is clean: a reply may stand by its finding.
+    """
+    return f"No new findings at {head_oid[:7]}.\n\n{SUPERVISOR_SIGNATURE}"
+
+
+def supervisor_spoke(
+    entries: Iterable[Tuple[Optional[str], Optional[str]]], head_oid: str
+) -> str:
+    """When the supervisor last commented on this commit, or "".
+
+    Entries are (timestamp, body). It takes the supervisor's exact text, not
+    any signed comment that says the words: a persona writing them speaks for
+    itself, not for the round.
+    """
+    texts = (no_findings_body(head_oid), no_new_findings_body(head_oid))
+    return max((stamp for stamp, body in entries
+                if isinstance(stamp, str) and stamp
+                and (body or "").replace("\r\n", "\n").strip() in texts), default="")
+
+
 def no_findings_head(body: Optional[str]) -> str:
-    """The commit a supervisor "No findings" comment names, or ""."""
+    """The commit a "No findings" or "No new findings" comment names, or ""."""
     if not is_own(body):
         return ""
     match = _NO_FINDINGS_RE.search(body or "")

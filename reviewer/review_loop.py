@@ -431,7 +431,7 @@ class Supervisor:
         plan_max_rounds: int = 0,
         agent: str = "claude",
         own_comments: Optional[Callable[[int], Optional["gh.OwnComments"]]] = None,
-        post_no_findings: Optional[Callable[[int, str], bool]] = None,
+        post_no_findings: Optional[Callable[[int, str, bool], bool]] = None,
         session_max_idle: int = 0,
         clock: Callable[[], float] = time.time,
     ):
@@ -850,25 +850,35 @@ class Supervisor:
         return before
 
     def _report_clean(self, pr: int, before) -> None:
-        """Post "No findings" when the round added no comment at all.
+        """Post "No findings", or "No new findings", when the round had none.
 
         Compared on GitHub rather than read off the passes: a persona that ran
-        `gh` to post is what counts, whatever its output says, and a thread
-        reply counts as posting. Every new comment counts, signed or not, so a
-        persona that forgot its signature or a human who spoke mid-round both
-        stop the post. The head is the one seen before the round, which is
-        what the personas were handed. One that already says so for this head
-        is not repeated.
+        `gh` to post is what counts, whatever its output says. Any new comment
+        stops the post except a signed reply in a thread, so a persona that
+        forgot its signature or a human who spoke mid-round both stop it. The
+        head is the one seen before the round, which is what the personas were
+        handed.
+
+        Once the supervisor has spoken for that head it speaks again only when
+        a human has commented since, so somebody who asked gets an answer and a
+        repeat round nobody prompted adds nothing. "No new findings" is the
+        wording whenever something was said before: a reply may stand by its
+        finding, and the comment must not call that clean.
         """
         after = self.own_comments(pr)
         if after is None:
             log(f"WARN: could not read PR #{pr}'s comments after its review; "
                 "not posting \"No findings\".")
             return
-        if after.comment_ids - before.comment_ids or after.posted_for_head:
+        posted = after.comment_ids - before.comment_ids
+        if posted - after.reply_ids:
             return
-        if self.post_no_findings(pr, before.head_oid):
-            log(f"PR #{pr}: no findings; posted the supervisor's comment.")
+        if before.posted_for_head and not before.human_since:
+            return
+        new = bool(posted) or before.posted_for_head
+        if self.post_no_findings(pr, before.head_oid, new):
+            log(f"PR #{pr}: no {'new ' if new else ''}findings; "
+                "posted the supervisor's comment.")
         else:
             log(f"WARN: could not post the supervisor's \"No findings\" "
                 f"comment on PR #{pr}.")
@@ -1077,8 +1087,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         # subprocess.run is looked up per call, not bound here, so a test
         # that stubs it reaches these too.
         own_comments=lambda n: gh.own_comments(n, env, run=subprocess.run),
-        post_no_findings=lambda n, head: gh.post_no_findings(
-            n, head, env, run=subprocess.run),
+        post_no_findings=lambda n, head, new: gh.post_no_findings(
+            n, head, env, new, run=subprocess.run),
         session_max_idle=session_max_idle,
     )
     tracker = signals_mod.Tracker()

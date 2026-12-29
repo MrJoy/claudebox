@@ -892,6 +892,41 @@ class PRSignalTest(unittest.TestCase):
                            run=runner(Result(0, view), Result(0, inline)))
         self.assertTrue(signals.held_at_launch(got))
 
+    def _replied_round(self, *conversation):
+        """An old finding, a human's answer, a persona's reply, then these."""
+        head = "abcdef1234"
+        inline = [
+            {"id": 9, "created_at": "2026-08-31T09:39:00Z", "in_reply_to_id": 7,
+             "body": "Agreed.\n\n-claudebox (Sage)", "original_commit_id": "0ld"},
+            {"id": 8, "created_at": "2026-08-31T09:38:00Z", "in_reply_to_id": 7,
+             "body": "Fixed.", "original_commit_id": "0ld"},
+            {"id": 7, "created_at": "2026-08-31T09:30:00Z",
+             "body": "should-fix: x\n\n-claudebox (Sage)", "original_commit_id": "0ld"}]
+        view = {"comments": [
+            {"id": f"IC_{i}", "createdAt": stamp, "body": body}
+            for i, (stamp, body) in enumerate(conversation)], "reviews": []}
+        return gh.pr_signal(
+            gh.PRSnapshot(12, "code", head, "2026-08-31T12:00:00Z"), self.ENV,
+            run=runner(Result(0, json.dumps(view)), Result(0, json.dumps(inline))))
+
+    def test_a_round_that_only_replied_is_held_once_the_supervisor_spoke(self):
+        spoke = ("2026-08-31T09:40:00Z", signals.no_new_findings_body("abcdef1234"))
+        self.assertFalse(signals.held_at_launch(self._replied_round()))
+        got = self._replied_round(spoke)
+        self.assertEqual((got.own_head, got.own_head_since), ("abcdef1", spoke[0]))
+        self.assertTrue(signals.held_at_launch(got))
+
+    def test_no_new_findings_leaves_the_change_gate_alone(self):
+        spoke = ("2026-08-31T09:40:00Z", signals.no_new_findings_body("abcdef1234"))
+        before, after = self._replied_round(), self._replied_round(spoke)
+        # Read as the supervisor's word on this head, and still no change.
+        self.assertEqual((after.own_head, after.own_head_since), ("abcdef1", spoke[0]))
+        self.assertEqual(before, after)
+        # A person answering it does wake the gate, and lifts the hold.
+        answered = self._replied_round(spoke, ("2026-08-31T09:41:00Z", "And this?"))
+        self.assertNotEqual(after, answered)
+        self.assertFalse(signals.held_at_launch(answered))
+
     def test_a_round_that_opens_top_level_is_not_held_past_a_reply(self):
         view = json.dumps({"comments": [
             {"id": "IC_1", "createdAt": "2026-08-31T10:00:00Z",
@@ -950,6 +985,62 @@ class OwnCommentsTest(unittest.TestCase):
         self.assertTrue(got("abcdef1234").posted_for_head)
         self.assertFalse(got("1111111222").posted_for_head)
 
+    def _own(self, comments=(), inline=(), reviews=()):
+        view = json.dumps({
+            "headRefOid": "abcdef1234", "reviews": list(reviews),
+            "comments": [{"id": f"IC_{i}", "createdAt": stamp, "body": body}
+                         for i, (stamp, body) in enumerate(comments)]})
+        return gh.own_comments(12, self.ENV, run=runner(
+            Result(0, view), Result(0, json.dumps(list(inline)))))
+
+    def test_own_comments_tells_signed_thread_replies_apart(self):
+        got = self._own(
+            comments=[("t", "Fair point. -claudebox (sage)")],
+            reviews=[{"id": "PRR_1", "submittedAt": "t", "state": "COMMENTED",
+                      "body": "x -claudebox (sage)"}],
+            inline=[
+                {"id": 1, "created_at": "t", "body": "x -claudebox (sage)"},
+                {"id": 2, "created_at": "t", "body": "y -claudebox (sage)",
+                 "in_reply_to_id": None},
+                {"id": 3, "created_at": "t", "body": "Agreed. -claudebox (sage)",
+                 "in_reply_to_id": 1},
+                {"id": 4, "created_at": "t", "body": "Fixed.", "in_reply_to_id": 1}])
+        self.assertEqual(got.reply_ids, frozenset({"i:3"}))
+        self.assertEqual(got.comment_ids, frozenset(
+            {"c:IC_0", "r:PRR_1", "i:1", "i:2", "i:3", "i:4"}))
+
+    def test_own_comments_sees_a_human_after_the_supervisors_last_word(self):
+        first = signals.no_findings_body("abcdef1234")
+        again = signals.no_new_findings_body("abcdef1234")
+        cases = [
+            ("nobody", [("t2", first)], False),
+            ("before it", [("t1", "Fixed."), ("t2", first)], False),
+            ("after it", [("t2", first), ("t3", "Why?")], True),
+            # The hold counts the same second as unanswered, so this must too.
+            ("same second", [("t2", first), ("t2", "Why?")], True),
+            ("a persona", [("t2", first), ("t3", "x -claudebox (sage)")], False),
+            ("answered", [("t2", first), ("t3", "Why?"), ("t4", again)], False),
+            ("asked again",
+             [("t2", first), ("t3", "Why?"), ("t4", again), ("t5", "And?")], True),
+        ]
+        for label, comments, expected in cases:
+            with self.subTest(label):
+                got = self._own(comments)
+                self.assertTrue(got.posted_for_head)
+                self.assertEqual(got.human_since, expected)
+        # In a thread as much as in the conversation.
+        got = self._own([("t2", first)], inline=[
+            {"id": 4, "created_at": "t3", "body": "Why?", "in_reply_to_id": 1}])
+        self.assertTrue(got.human_since)
+
+    def test_own_comments_takes_only_the_supervisors_word(self):
+        got = self._own([("t2", "No findings at abcdef1.\n\n-claudebox (Sage)")])
+        self.assertFalse(got.posted_for_head)
+        self.assertTrue(self._own(
+            [("t2", signals.no_new_findings_body("abcdef1234"))]).posted_for_head)
+        self.assertFalse(self._own(
+            [("t2", signals.no_new_findings_body("1111111222"))]).posted_for_head)
+
     def test_own_comments_none_on_failure_or_missing_head(self):
         view = json.dumps({"comments": [], "reviews": []})
         self.assertIsNone(gh.own_comments(
@@ -966,6 +1057,9 @@ class OwnCommentsTest(unittest.TestCase):
         self.assertEqual(run.calls[0], [
             "gh", "pr", "comment", "12", "-R", "o/r",
             "--body", signals.no_findings_body("abcdef1234")])
+        run = runner(Result(0, ""))
+        self.assertTrue(gh.post_no_findings(12, "abcdef1234", self.ENV, new=True, run=run))
+        self.assertEqual(run.calls[0][-1], signals.no_new_findings_body("abcdef1234"))
         self.assertFalse(gh.post_no_findings(
             12, "abcdef1234", self.ENV, run=runner(Result(1, "", "nope"))))
 

@@ -81,7 +81,13 @@ fi
 # First, so it can never fall through into the `pr view` logic below.
 # STUB_OWN_COMMENT=1 answers with one signed finding posted on aaaaaaa, which is
 # what a container restarted after reviewing that head would find.
+# STUB_THREAD_REPLY=1 answers with a signed thread reply once a pass has run,
+# which is a persona answering in an old thread and posting nothing else.
 if [ "$1" = "api" ]; then
+  if [ -n "${STUB_THREAD_REPLY:-}" ] && [ "$(cat "$HOME/calls" 2>/dev/null || echo 0)" -gt 0 ]; then
+    printf '[{"id":2,"in_reply_to_id":1,"created_at":"2020-01-01T02:00:00Z","body":"Agreed.\\n\\n-claudebox (red_team)","original_commit_id":"0000000"}]\n'
+    exit 0
+  fi
   if [ -n "${STUB_OWN_COMMENT:-}" ]; then
     printf '[{"id":1,"created_at":"2020-01-01T01:00:00Z","body":"x\\n\\n-claudebox (red_team)","original_commit_id":"aaaaaaa"}]\n'
   else
@@ -1444,6 +1450,13 @@ cycle "no findings: a clean round gets the supervisor's comment, signed" \
   -- CALLS:1 \
      LOG:"PR #12: no findings; posted the supervisor's comment." \
      GHCOMMENT:"No findings at aaaaaaa." \
+     GHCOMMENT:"-claudebox (Supervisor)"
+
+cycle "no findings: a round that only replied in a thread says no new findings" \
+  PR_IDS=12 PERSONAS=red_team MAX_CYCLES=1 STUB_FREEZE_HEAD=1 STUB_THREAD_REPLY=1 \
+  -- CALLS:1 \
+     LOG:"PR #12: no new findings; posted the supervisor's comment." \
+     GHCOMMENT:"No new findings at aaaaaaa." \
      GHCOMMENT:"-claudebox (Supervisor)"
 
 cycle "restart hold: a PR claudebox already covered is not reviewed again" \
