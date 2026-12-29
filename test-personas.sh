@@ -697,22 +697,17 @@ cycle "phases: Sage runs after its siblings whatever the selector order" \
      ARGV:3:"You are a Red Team security reviewer" \
      ARGV:4:"You are a Sage"
 
-# The round line rides in --append-system-prompt beside the persona. Round 2 on
-# the resumed pass is the assertion that matters: like the persona, the line
-# has to be re-passed, and the snapshot has to be off, or Claude Code sends
-# round 1's system prompt again. A stub can only prove the flags. The task
-# prompt is pinned byte-for-byte by tests/fixtures, so "not in the task prompt"
-# is already proven there.
-cycle "rounds: the resumed pass carries round 2 beside its persona" \
-  PERSONAS=red_team \
+# Claude Code sends the system prompt a session started with on every resume, so
+# the round line goes at the end of the task prompt, an operator's included.
+cycle "rounds: the resumed pass carries round 2 at the end of its prompt" \
+  PERSONAS=red_team PR_IDS=12 \
+  REVIEW_PROMPT="review {{PR}} my way" FOLLOWUP_PROMPT="again {{PR}} my way" \
   -- CALLS:2 \
-     ARGV:1:"This is round 1 of your review" \
-     NOARGV:1:"This is round 2 of your review" \
+     ARGV:1:"-- review 12 my way This is round 1 of your review" \
      ARGV:2:"--resume S1" \
-     ARGV:2:"You are a Red Team security reviewer" \
-     ARGV:2:"This is round 2 of your review" \
-     ARGV:1:"--system-prompt-snapshot off" \
-     ARGV:2:"--system-prompt-snapshot off"
+     ARGV:2:"--append-system-prompt You are a Red Team security reviewer" \
+     ARGV:2:"-- again 12 my way This is round 2 of your review" \
+     NOARGV:2:"This is round 1 of your review"
 
 # Both assertions are adjacency assertions, the same technique the --resume ones
 # use. Asserting the two strings separately would pass just as happily with the
@@ -1078,8 +1073,7 @@ cycle "modes: a resumed plan pass still carries its plan persona" \
      ARGV:2:"--resume S1" \
      ARGV:2:"--append-system-prompt You are a User advocate"
 
-# Plan mode has a ladder of its own now, and its round line rides beside the
-# persona for the same reason: it has to survive --resume.
+# Plan mode has a ladder of its own now, and its round line travels the same way.
 cycle "rounds: a resumed plan pass carries the plan ladder's round 2" \
   PLAN_PERSONAS=user STUB_PLAN_PRS=1 \
   -- CALLS:2 \

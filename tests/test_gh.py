@@ -57,6 +57,9 @@ class ParsePrIdsTest(unittest.TestCase):
     def test_mixed_separators(self):
         self.assertEqual(gh.parse_pr_ids("12, 15,20"), [12, 15, 20])
 
+    def test_a_repeated_pr_id_is_kept_once_in_the_order_given(self):
+        self.assertEqual(gh.parse_pr_ids("20,12,20 012,15,12"), [20, 12, 15])
+
     def test_non_numeric_is_refused(self):
         with self.assertRaises(ConfigError) as cm:
             gh.parse_pr_ids("12,abc")

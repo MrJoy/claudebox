@@ -92,11 +92,9 @@ class Decider:
     def system_prompt_for(self, pair: Pair) -> str:
         """Persona, then the round line. Composed per pass, since the round moves.
 
-        This is the whole --append-system-prompt value, and dsh's
-        personaSuffix. The task prompt is not touched, which keeps the
-        verbatim-operator-prompt guarantee. Codex cannot take new instructions
-        on a resume, so it gets the two apart: persona_prompt_for and
-        round_line_for.
+        This is dsh's whole personaSuffix. Claude and Codex keep the system
+        text a session started with, so they get the two apart:
+        persona_prompt_for and round_line_for.
         """
         return f"{self.persona_prompt_for(pair)}\n{self.round_line_for(pair)}"
 

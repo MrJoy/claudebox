@@ -5,8 +5,8 @@ appended to them. Two rules govern the whole module and neither is cosmetic:
 
   * A stanza is appended to the DEFAULTS ONLY. An operator who supplies
     REVIEW_PROMPT gets exactly that prompt, unedited. WORKTREE_STANZA is the
-    single exception here, for the reason written above it. Under Codex the
-    supervisor adds the round line as well (Supervisor._run_one).
+    single exception here, for the reason written above it. Under Claude and
+    Codex the supervisor adds the round line as well (Supervisor._run_one).
   * A SUFFIX is appended to whichever prompt is in effect, default or override.
 
 The bare names (REVIEW_PROMPT, FOLLOWUP_PROMPT) mean code mode, so tuning the
@@ -99,10 +99,10 @@ WORKTREE_STANZA = (
 # The round ladder. A round is one completed pass of one (pr, mode, persona)
 # pair, whatever session it ran in, so it survives rotation and failure. The
 # rungs are constants rather than an env var: an operator who wants a different
-# ladder overrides the prompts and writes their own. The line goes in the
-# SYSTEM prompt beside the persona, so it reaches an operator override without
-# editing it. Codex is the exception: a resumed session keeps its first
-# instructions, so there the line ends the task prompt (Supervisor._run_one).
+# ladder overrides the prompts and writes their own. The line ends the task
+# prompt, because Claude Code and Codex keep a session's first system text on
+# every resume (Supervisor._run_one). dsh takes the current one, so there it
+# goes in the system prompt beside the persona and an override is not edited.
 # Plan mode has its own ladder, below the code one.
 _ROUND_DELTA = (
     "Read closely only the commits since your last review: find your own most "
@@ -197,7 +197,7 @@ _OID = re.compile(r"[0-9a-f]{7,40}")
 
 
 def round_stanza(mode: str, round: int, since: str = "") -> str:
-    """The round line, for the system prompt or the end of a Codex prompt.
+    """The round line, for the end of the task prompt or dsh's system prompt.
 
     `since` is the commit this pair last reviewed, given only when its session
     is new. Anything that is not a commit id is ignored.

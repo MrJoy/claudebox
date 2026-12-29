@@ -1434,19 +1434,37 @@ class CodexDispatchTest(unittest.TestCase):
             calls[0]["prompt"],
             "review #12 " + prompts.round_stanza("code", 2, "a" * 40))
 
-    def test_the_other_agents_keep_the_round_out_of_the_prompt(self):
-        for agent, module in (("claude", review_loop.passes), ("dsh", review_loop.dsh_pass)):
-            with self.subTest(agent=agent):
-                s = self._supervisor()
-                s.agent = agent
-                calls = []
-                self._patch(module, lambda **kw: calls.append(kw) or ok("T1"))
-                with contextlib.redirect_stdout(io.StringIO()):
-                    for _ in range(2):
-                        s.run_cycle(grouped(Pair(12, "code", "red_team")))
-                self.assertEqual([c["prompt"] for c in calls], ["review #12", "recheck #12"])
-                self.assertEqual([c["persona_prompt"] for c in calls],
-                                 ["rt\n" + prompts.round_stanza("code", n) for n in (1, 2)])
+    def test_claude_gets_each_rounds_line_in_the_prompt(self):
+        # Claude Code sends the system prompt it recorded on the first pass, so
+        # a round line in there would stay at round 1. The system text is also
+        # what the prompt cache matches first, so it must not move.
+        s = self._supervisor()
+        s.agent = "claude"
+        calls = []
+        self._patch(review_loop.passes, lambda **kw: calls.append(kw) or ok("T1"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            for _ in range(3):
+                s.run_cycle(grouped(Pair(12, "code", "red_team")))
+        self.assertEqual([c["session_id"] for c in calls], [None, "T1", "T1"])
+        self.assertEqual(
+            [c["prompt"] for c in calls],
+            ["review #12 " + prompts.round_stanza("code", 1),
+             "recheck #12 " + prompts.round_stanza("code", 2),
+             "recheck #12 " + prompts.round_stanza("code", 3)])
+        self.assertEqual([c["persona_prompt"] for c in calls], ["rt"] * 3)
+
+    def test_dsh_keeps_the_round_out_of_the_prompt(self):
+        # dsh takes the system text of the pass at hand, resumed or not.
+        s = self._supervisor()
+        s.agent = "dsh"
+        calls = []
+        self._patch(review_loop.dsh_pass, lambda **kw: calls.append(kw) or ok("T1"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            for _ in range(2):
+                s.run_cycle(grouped(Pair(12, "code", "red_team")))
+        self.assertEqual([c["prompt"] for c in calls], ["review #12", "recheck #12"])
+        self.assertEqual([c["persona_prompt"] for c in calls],
+                         ["rt\n" + prompts.round_stanza("code", n) for n in (1, 2)])
 
     def test_spawn_failure_names_the_agent(self):
         s = self._supervisor()
@@ -3558,7 +3576,7 @@ class RoundCapTest(unittest.TestCase):
 
 
 class SystemPromptTest(unittest.TestCase):
-    """The round line rides beside the persona, in the system prompt."""
+    """The system text dsh gets: the round line rides beside the persona."""
 
     def test_round_line_follows_the_persona(self):
         s = supervisor([], personas={"code": ["red_team"]})
@@ -3578,35 +3596,6 @@ class SystemPromptTest(unittest.TestCase):
         got = s.system_prompt_for(Pair(12, "plan", "red_team"))
         self.assertTrue(got.startswith("rt\n"))
         self.assertIn("This is round 1 of your review of this plan", got)
-
-    def test_run_one_hands_the_composed_prompt_to_run_pass(self):
-        # Through the real _run_one, with run_pass stubbed at the seam, so this
-        # proves the composition reaches the claude invocation rather than
-        # only existing as a method.
-        seen = {}
-
-        def fake_run_pass(**kw):
-            seen.update(kw)
-            return ok("S1")
-
-        s = review_loop.Supervisor(
-            personas={"code": ["red_team"]},
-            persona_prompts={("code", "red_team"): "rt"},
-            review_prompts={"code": "review #{{PR}}"},
-            followup_prompts={"code": "recheck #{{PR}}"},
-            model="m", mcp_args=[], cwd=".", max_passes_per_session=0, max_concurrent=1,
-        )
-        s.rounds[Pair(12, "code", "red_team")] = 2
-        original = review_loop.passes.run_pass
-        review_loop.passes.run_pass = fake_run_pass
-        try:
-            with contextlib.redirect_stdout(io.StringIO()):
-                s._run_one(Pair(12, "code", "red_team"), "recheck #12", "S1")
-        finally:
-            review_loop.passes.run_pass = original
-        self.assertIn("This is round 3 of your review", seen["persona_prompt"])
-        self.assertTrue(seen["persona_prompt"].startswith("rt\n"))
-        self.assertEqual(seen["prompt"], "recheck #12")
 
 
 FOUR = ("red_team", "adversarial", "sme", "sage")

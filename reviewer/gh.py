@@ -50,6 +50,9 @@ def pr_truthy(value) -> bool:
 def parse_pr_ids(raw: str, var: str = "PR_IDS") -> List[int]:
     """Split a comma/whitespace-separated list into ints, refusing anything else.
 
+    A repeated number is kept once, where it first appears. Everything after
+    this counts by PR number, and a PR listed twice would be counted twice.
+
     var names the setting in the error, since PR_EXCLUDE takes the same list.
     """
     out: List[int] = []
@@ -64,7 +67,7 @@ def parse_pr_ids(raw: str, var: str = "PR_IDS") -> List[int]:
                 f"{var} contains a non-numeric value: '{token}' (expected e.g. 12,15,20)"
             )
         out.append(int(token))
-    return out
+    return list(dict.fromkeys(out))
 
 
 def resolve_pr_selection(env: Mapping[str, str]) -> str:
