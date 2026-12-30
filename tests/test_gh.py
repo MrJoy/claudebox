@@ -1037,6 +1037,26 @@ class OwnCommentsTest(unittest.TestCase):
             {"id": 4, "created_at": "t3", "body": "Why?", "in_reply_to_id": 1}])
         self.assertTrue(got.human_since)
 
+    def test_own_comments_goes_by_the_mode(self):
+        for said, asked, posted in (("plan", "code", False), ("plan", "plan", True),
+                                    ("code", "plan", False), ("code", "code", True)):
+            with self.subTest(said=said, asked=asked):
+                view = {"headRefOid": "abcdef1234", "reviews": [], "comments": [
+                    {"id": "IC_1", "createdAt": "2026-08-31T10:00:00Z",
+                     "body": signals.no_findings_body("abcdef1234", said)}]}
+                got = gh.own_comments(12, self.ENV, asked, run=runner(
+                    Result(0, json.dumps(view)), Result(0, "[]")))
+                self.assertEqual(got.posted_for_head, posted)
+
+    def test_pr_signal_reads_coverage_in_the_prs_mode(self):
+        view = json.dumps({"reviews": [], "comments": [
+            {"id": "IC_1", "createdAt": "2026-08-31T10:00:00Z",
+             "body": signals.no_findings_body("abcdef1234", "plan")}]})
+        for mode, held in (("code", False), ("plan", True)):
+            got = gh.pr_signal(gh.PRSnapshot(12, mode, "abcdef1234", "2026-08-31T12:00:00Z"),
+                               self.ENV, run=runner(Result(0, view), Result(0, "[]")))
+            self.assertEqual(signals.held_at_launch(got), held)
+
     def test_own_comments_takes_only_the_supervisors_word(self):
         got = self._own([("t2", "No findings at abcdef1.\n\n-claudebox (Sage)")])
         self.assertFalse(got.posted_for_head)

@@ -416,7 +416,8 @@ PR's pairs run with new sessions, from the round described below. The hold is pe
 persona a limit cut before the restart waits for the PR to move like the
 rest. Three other changes made while the container was down do not lift it,
 because nothing on GitHub records them against claudebox's comments: a
-`PLAN_LABEL` added to a held PR, a persona the operator added, and a new base
+`PLAN_LABEL` added to a held PR (or taken off one whose last plan round had
+findings), a persona the operator added, and a new base
 branch, even with that base merged in. All wait for the next push or reply. It needs the gate: with `REVIEW_ON_CHANGE=0`
 there is no fingerprint and nothing holds.
 
@@ -441,8 +442,11 @@ and no finished pass, and the gate reads a session plus a matching `reviewed` as
 done. A persona the operator added while the container was down starts at round 2
 as well; it is per PR like the hold. Plan mode always starts over, since a plan's
 rounds count toward `PLAN_MAX_ROUNDS`, and a plan round's comment says
-`(plan)`, so it can't pass for a code round once the label is gone. Plan comments
-from before 2026-12-30 don't say it.
+`(plan)`, so it can't pass for a code round once the label is gone. All three
+readers of that comment go by the mode: `finished_head`, the hold
+(`covered_head`), and `own_comments`, or a code round on the same head would
+think it had already been reported and leave no proof. Plan comments from before
+2026-12-30 don't carry the mark.
 
 **A failed lookup is not a change to the PR.** It can't answer the restart hold,
 and reviewing on one cost two rounds, for the failure and for the recovery: 16

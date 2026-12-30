@@ -436,7 +436,7 @@ class Supervisor:
         persona_phases: Optional[Dict[Tuple[str, str], int]] = None,
         plan_max_rounds: int = 0,
         agent: str = "claude",
-        own_comments: Optional[Callable[[int], Optional["gh.OwnComments"]]] = None,
+        own_comments: Optional[Callable[[int, str], Optional["gh.OwnComments"]]] = None,
         post_no_findings: Optional[Callable[[int, str, bool, str], bool]] = None,
         session_max_idle: int = 0,
         clock: Callable[[], float] = time.time,
@@ -864,7 +864,7 @@ class Supervisor:
             return None
         if set(to_run) != {p for p in group.pairs if not self._capped(p)}:
             return None
-        before = self.own_comments(group.pr)
+        before = self.own_comments(group.pr, group.mode)
         if before is None:
             log(f"WARN: could not read PR #{group.pr}'s comments before its "
                 "review; it gets no \"No findings\" comment this round.")
@@ -887,7 +887,7 @@ class Supervisor:
         finding, and the comment must not call that clean.
         """
         pr = group.pr
-        after = self.own_comments(pr)
+        after = self.own_comments(pr, group.mode)
         if after is None:
             log(f"WARN: could not read PR #{pr}'s comments after its review; "
                 "not posting \"No findings\".")
@@ -1149,7 +1149,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         agent=agent,
         # subprocess.run is looked up per call, not bound here, so a test
         # that stubs it reaches these too.
-        own_comments=lambda n: gh.own_comments(n, env, run=subprocess.run),
+        own_comments=lambda n, mode: gh.own_comments(n, env, mode, run=subprocess.run),
         post_no_findings=lambda n, head, new, mode: gh.post_no_findings(
             n, head, env, new, mode, run=subprocess.run),
         session_max_idle=session_max_idle,
