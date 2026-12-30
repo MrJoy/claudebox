@@ -62,7 +62,7 @@ strip_surrounding_quotes \
   GITHUB_TOKEN GITHUB_REPOSITORY LINEAR_API_KEY VOYAGE_API_KEY \
   PR_ASSIGNEE PR_AUTHOR PR_IDS PR_SEARCH PR_EXCLUDE OLDEST_FIRST SKIP_DRAFTS \
   PERSONAS PLAN_PERSONAS PERSONA_DIR PLAN_LABEL LIMIT_BACKOFF_SECONDS MAX_CYCLES \
-  MAX_CONCURRENT_PASSES REPO_PATH SETTLE_SECONDS REVIEW_ON_CHANGE PLAN_MAX_ROUNDS SESSION_MAX_IDLE_SECONDS
+  MAX_CONCURRENT_PASSES REPO_PATH SETTLE_SECONDS REVIEW_ON_CHANGE PLAN_MAX_ROUNDS SESSION_MAX_IDLE_SECONDS STATE_DIR
 # The prompt vars (REVIEW_PROMPT, FOLLOWUP_PROMPT, their _SUFFIX forms, and the
 # PLAN_-prefixed counterparts of all four) are deliberately absent from that
 # list. Everything else on it is a URL, an id, a credential, or a name or number
@@ -341,8 +341,9 @@ if [ "$AGENT" = codex ]; then
   # Everything but the credential goes. The volume outlives the container and
   # the reviewer can write to it, and Codex reads instruction files from it
   # (AGENTS.md even under --ignore-user-config), so anything else here could be
-  # a planted instruction steering every later pass. Sessions need not survive:
-  # the supervisor's session map is in memory.
+  # a planted instruction steering every later pass. Sessions go too: with
+  # STATE_DIR set the supervisor puts back the ones it still refers to, and
+  # nothing else.
   find "$CODEX_HOME" -mindepth 1 -maxdepth 1 ! -name auth.json -exec rm -rf {} +
   # `codex login status` passes any auth.json at all, `{}` included, so the
   # file's shape is checked too: a ChatGPT login with a refresh token. That also
@@ -370,9 +371,9 @@ fi
 if [ "$AGENT" = dsh ]; then
   # DSH_HOME holds sessions and the profile's own patch layers, which dsh
   # composes under ours and the reviewer can write. --restart unless-stopped
-  # brings the same filesystem back, so start empty: the session map is in
-  # memory, so sessions need not survive, and nothing a pass left in a patch
-  # layer may steer the next container life.
+  # brings the same filesystem back, so start empty: nothing a pass left in a
+  # patch layer may steer the next container life. With STATE_DIR set the
+  # supervisor puts back the sessions it still refers to, and nothing else.
   export DSH_HOME="$HOME/.dsh"
   rm -rf "$DSH_HOME"
   mkdir -p "$DSH_HOME"

@@ -609,5 +609,101 @@ if selected "$L"; then
   expect "$L" 0 -- "claude (default), codex, or dsh"
 fi
 
+# --- --persist ------------------------------------------------------------------
+# for_real LABEL DOCKER_PS_OUTPUT -- launcher args... : not a dry run, against a
+# docker stub that logs its arguments and answers `docker ps` with the text given.
+cat >"$STUBS/docker" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >>"$STUB_DOCKER_LOG"
+[ "$1" != ps ] || printf '%s\n' "$STUB_DOCKER_PS"
+STUB
+chmod +x "$STUBS/docker"
+for_real() {
+  local ps="$2"; shift 3
+  : >"$WORK/docker.log"
+  env -i PATH="$STUBS:$BASE_PATH" HOME="$WORK" STUB_DOCKER_LOG="$WORK/docker.log" \
+    STUB_DOCKER_PS="$ps" STUB_KIN_LOG="$WORK/kin.log" STUB_KIN_DIR="$STORE" \
+    /bin/bash "$LAUNCHER" "$@" >"$WORK/out" 2>&1
+  RC=$?
+  cat "$WORK/docker.log" >>"$WORK/out"
+}
+PREPO="$WORK/persist-repo"; mkdir -p "$PREPO/.git"
+PRUN=(run --repo "$PREPO" --name cb --env-file "$ENVF" --no-restart --no-kindex)
+PSTATE="$(cd "$PREPO" && pwd)/.claudebox/state/cb"
+
+L="persist: off unless asked for"
+if selected "$L"; then
+  launch "$L" 0 -- -- "${PRUN[@]}"
+  expect "$L" 0 -- "!claudebox-state" "!STATE_DIR"
+fi
+
+L="persist: --dry-run shows the mount and creates nothing"
+if selected "$L"; then
+  launch "$L" 0 -- -- "${PRUN[@]}" --persist
+  [ ! -e "$PREPO/.claudebox" ] || echo "CREATED IT" >>"$WORK/out"
+  expect "$L" 0 -- "-v $PSTATE/claude:/claudebox-state" "-e STATE_DIR=/claudebox-state" \
+    "--label claudebox.state=$PSTATE/claude" "!CREATED IT"
+fi
+
+L="persist: each agent has its own directory, from the flag or the env file"
+if selected "$L"; then
+  launch "$L" 0 -- -- "${PRUN[@]}" --persist --agent dsh
+  cp "$WORK/out" "$WORK/out1"
+  echo 'AGENT=codex' >"$WORK/env-codex"
+  launch "$L" 0 -- -- run --repo "$PREPO" --name cb --env-file "$WORK/env-codex" --no-kindex --persist
+  cat "$WORK/out1" >>"$WORK/out"
+  expect "$L" 0 -- "$PSTATE/dsh:/claudebox-state" "$PSTATE/codex:/claudebox-state"
+fi
+
+L="persist: a real run creates the directory and keeps git quiet about it"
+if selected "$L"; then
+  for_real "$L" "" -- "${PRUN[@]}" --persist
+  [ -d "$PSTATE/claude" ] && echo "MADE IT" >>"$WORK/out"
+  echo "IGNORES $(cat "$PREPO/.claudebox/.gitignore")" >>"$WORK/out"
+  expect "$L" 0 -- "MADE IT" "IGNORES *" "ps --filter label=claudebox.state=$PSTATE/claude"
+fi
+
+L="persist: a .gitignore already there is left alone"
+if selected "$L"; then
+  mkdir -p "$PREPO/.claudebox"; echo mine >"$PREPO/.claudebox/.gitignore"
+  for_real "$L" "" -- "${PRUN[@]}" --persist
+  echo "IGNORES $(cat "$PREPO/.claudebox/.gitignore")" >>"$WORK/out"
+  expect "$L" 0 -- "IGNORES mine"
+fi
+
+L="persist: a directory a running container has is refused"
+if selected "$L"; then
+  for_real "$L" "other-box" -- "${PRUN[@]}" --persist
+  expect "$L" 1 -- "ERROR:" "(other-box)" "!run -d"
+fi
+
+L="persist: a symlink in the checkout is refused"
+if selected "$L"; then
+  LREPO="$WORK/link-repo"; mkdir -p "$LREPO/.git" "$WORK/elsewhere"
+  ln -s "$WORK/elsewhere" "$LREPO/.claudebox"
+  for_real "$L" "" -- run --repo "$LREPO" --name cb --env-file "$ENVF" --no-kindex --persist
+  [ -z "$(ls "$WORK/elsewhere")" ] || echo "WROTE THROUGH IT" >>"$WORK/out"
+  expect "$L" 1 -- "is a symlink" "!WROTE THROUGH IT" "!run -d"
+fi
+
+L="persist: --no-repo needs --persist-dir"
+if selected "$L"; then
+  launch "$L" 0 -- -- run --no-repo --name cb --env-file "$ENVF" --persist
+  expect "$L" 1 -- "--persist-dir"
+fi
+
+L="persist: --persist-dir is used as given"
+if selected "$L"; then
+  launch "$L" 0 -- -- run --no-repo --name cb --env-file "$ENVF" --persist-dir "$WORK/my state"
+  expect "$L" 0 -- 'my\ state:/claudebox-state' "-e STATE_DIR=/claudebox-state"
+fi
+
+L="persist: test works out the name its directory needs"
+if selected "$L"; then
+  echo 'GITHUB_REPOSITORY=o/r' >"$WORK/env-named"
+  launch "$L" 0 -- -- test --repo "$PREPO" --env-file "$WORK/env-named" --no-kindex --persist
+  expect "$L" 0 -- "/state/claudebox--o--r/claude:/claudebox-state"
+fi
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ] || { printf 'Failed:%s\n' "$FAILED"; exit 1; }

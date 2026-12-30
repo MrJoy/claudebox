@@ -24,6 +24,8 @@ REPO_EXPLICIT=0
 MOUNT_REPO=1
 MOUNT_CLAUDE=0
 EXPORT_SESSIONS=0
+PERSIST=0
+PERSIST_DIR=""      # --persist-dir; empty => <repo>/.claudebox/state/<name>/<agent>
 RESTART=1
 MEMORY="4g"
 PIDS=""            # --pids; empty => 512, or 2048 under AGENT=codex
@@ -137,6 +139,16 @@ OPTIONS
                     Reliable on macOS/Windows Docker Desktop; on a native
                     Linux host a UID mismatch may block the write — see
                     README.
+  --persist         Keep what the reviewer remembers in a directory on the host,
+                    so a new container picks up where the last one stopped: the
+                    review sessions, their round counts and what each last
+                    reviewed. The directory is
+                    <repo>/.claudebox/state/<container name>/<agent>, and git
+                    ignores .claudebox by itself. Needs a mounted repo. Delete
+                    the directory to start over. A review pass can write to it,
+                    so read the README on what that allows first.
+  --persist-dir DIR The same, in a directory you choose. Give each container
+                    its own.
   --name NAME       Container name. Default: derived as claudebox--<org>--<repo>
                     from GITHUB_REPOSITORY (env file) or the repo's git origin
                     remote, so each repo gets its own container and several can
@@ -249,6 +261,8 @@ while [ $# -gt 0 ]; do
     --agent)       AGENT_FLAG="${2:?--agent requires claude, codex, or dsh}"; shift ;;
     --status)      CODEX_STATUS=1 ;;
     --export-sessions) EXPORT_SESSIONS=1 ;;
+    --persist)     PERSIST=1 ;;
+    --persist-dir) PERSIST=1; PERSIST_DIR="${2:?--persist-dir requires a PATH}"; shift ;;
     --name)        NAME="${2:?--name requires a value}"; NAME_EXPLICIT=1; shift ;;
     --image)       IMAGE="${2:?--image requires a value}"; shift ;;
     --memory)      MEMORY="${2:?--memory requires a value}"; shift ;;
@@ -450,6 +464,38 @@ resolve_kindex() {
 }
 
 # Assemble the shared `docker run` flags (mounts + hardening) for run/test.
+# --persist: mount a directory for the supervisor's records and session files.
+# mount_state AGENT REPO_ABS ("" without a mounted repo). The host creates the
+# directory and never reads it: a review pass can write anything in there.
+mount_state() {
+  local agent="$1" repo_abs="$2" dir="$PERSIST_DIR" top="" part users
+  case "$agent" in claude|codex|dsh) ;; *) die "--persist: AGENT must be claude, codex, or dsh (got '$agent')." ;; esac
+  if [ -n "$dir" ]; then
+    case "$dir" in /*) ;; *) dir="$PWD/$dir" ;; esac
+  else
+    [ -n "$repo_abs" ] || die "--persist keeps its directory in the mounted repo; with --no-repo, name one with --persist-dir."
+    [ -n "$NAME" ] || derive_name
+    case "$NAME" in .*|*/*) die "--persist: '$NAME' can't be used as a directory name; pass --persist-dir." ;; esac
+    top="$repo_abs/.claudebox"
+    dir="$top/state/$NAME/$agent"
+    # The checkout's content is not ours to trust: a link here would have us
+    # mount wherever it points, read-write.
+    for part in "$top" "$top/state" "$top/state/$NAME" "$dir"; do
+      [ ! -L "$part" ] || die "--persist: $part is a symlink; remove it or pass --persist-dir."
+    done
+  fi
+  if [ "$DRY_RUN" != 1 ]; then
+    users="$(docker ps --filter "label=claudebox.state=$dir" --format '{{.Names}}' | xargs)"
+    [ -z "$users" ] || die "another container is already using $dir ($users); two containers sharing one would overwrite each other's records. Stop it first."
+    mkdir -p "$dir"
+    # Keeps git quiet without an edit to the repo's own .gitignore.
+    if [ -n "$top" ] && [ ! -e "$top/.gitignore" ] && [ ! -L "$top/.gitignore" ]; then
+      printf '*\n' >"$top/.gitignore"
+    fi
+  fi
+  RUN_FLAGS+=(-v "$dir:/claudebox-state" --label "claudebox.state=$dir" -e STATE_DIR=/claudebox-state)
+}
+
 build_run_flags() {
   RUN_FLAGS=(--env-file "$ENV_FILE")
 
@@ -498,6 +544,10 @@ build_run_flags() {
     # a 512 limit dry, gh died with EAGAIN, and one pass hung on a tool call
     # that never returned.
     [ -n "$PIDS" ] || PIDS=2048
+  fi
+
+  if [ "$PERSIST" = 1 ]; then
+    mount_state "${agent:-claude}" "${repo_abs:-}"
   fi
 
   if [ "$MOUNT_CLAUDE" = 1 ]; then

@@ -278,11 +278,16 @@ class Decider:
         if signal is None or signal.mode != "code" or not signal.own_finished:
             return False
         covered = replace(signal, head_oid=signal.own_finished)
+        recalled = False
         for persona in self.personas.get(signal.mode, []):
             pair = Pair(pr, signal.mode, persona)
+            # A store that survives restarts may know this pair better.
+            if pair in self.state.rounds or pair in self.state.sessions:
+                continue
             self.state.rounds[pair] = 1
             self.state.reviewed[pair] = covered
-        return True
+            recalled = True
+        return recalled
 
     def defer_failed_lookup(self, pr: int) -> Tuple[bool, Optional[str]]:
         """Whether to leave a PR whose comment lookup just failed for the next
@@ -320,7 +325,7 @@ class Decider:
         it counts as the gate holding everywhere gate_holds is asked, so a
         capped pair is never owed. A moved head does not lift it: a revision
         per round is the very thing the cap exists to stop. The count is in
-        memory, so a restart lifts it.
+        memory, so a restart lifts it unless the store survives one.
         """
         return (
             pair.mode == "plan"
@@ -434,8 +439,10 @@ class Decider:
             f"pass {state.passes_done[pair]}, round {state.rounds[pair]}).", pair=pair)
         if self.capped(pair):
             log(f"reached PLAN_MAX_ROUNDS={self.plan_max_rounds}; no further "
-                "reviews of this plan by this persona until the container "
-                "restarts.", pair=pair)
+                "reviews of this plan by this persona until "
+                + ("the cap is raised or the saved state is deleted."
+                   if state.survives_restart else "the container restarts."),
+                pair=pair)
         if (
             self.max_passes_per_session > 0
             and state.passes_done[pair] >= self.max_passes_per_session
@@ -452,6 +459,10 @@ class Decider:
         # resource that just ran out. Its idle clock is cleared for the same
         # reason: a limit can outlast SESSION_MAX_IDLE_SECONDS.
         self.state.session_used.pop(pair, None)
+        # Owed from here, though settle_cycle says so too. A store that survives
+        # a restart may be written before that, and a session with no debt beside
+        # it would look like a review that finished.
+        self.state.owed = self.state.owed | {pair}
         if result.session_id:
             self.state.sessions[pair] = result.session_id
             log("WARN: hit a usage or rate limit; keeping its session and "
