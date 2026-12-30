@@ -38,7 +38,10 @@ done
 REAL_PYTHON3="$(command -v python3 || true)"
 [ -n "$REAL_PYTHON3" ] || { printf 'ERROR: python3 is required (the review supervisor is Python).\n' >&2; exit 1; }
 
-WORK="$(mktemp -d)"
+# INTERRUPT_PROBE is the work directory to use when the interrupt case at the
+# end runs this script again. Passed in, because macOS's mktemp ignores TMPDIR
+# and the case has to find the pids the probe records.
+WORK="${INTERRUPT_PROBE:-$(mktemp -d)}"
 # The process group of the run in progress, if any. Emptied by stop_run.
 RUN_PID=""
 stop_run() {
@@ -394,6 +397,15 @@ wires() {
     ok "$label"
   fi
 }
+
+# The interrupt probe: one run that the case at the end stops partway. The
+# claude stub hangs here, so the run is still going when the
+# signal lands, whatever the machine's speed.
+if [ -n "${INTERRUPT_PROBE:-}" ]; then
+  printf '#!/bin/sh\necho $$ >>"$HOME/helper-pids"\nexec tail -f /dev/null\n' >"$BIN/claude"
+  run_entrypoint probe PROVIDER=workersai CLOUDFLARE_ACCOUNT_ID=acct CLOUDFLARE_API_TOKEN=t
+  exit 1
+fi
 
 printf 'Running provider tests with %s (bash %s)\n\n' "$BASH_BIN" "$("$BASH_BIN" -c 'echo $BASH_VERSION')"
 
@@ -922,25 +934,47 @@ PRESEED_WORK=0 wires "seed: falls back to a network clone when nothing is mounte
   -- "LOG:cloning owner/repo over the network"
 
 # --- Cleanup -----------------------------------------------------------------
-# The translator and the normalizer must be gone once their run is. A killed
-# process can linger until init reaps it, so give it two seconds.
-label="cleanup: the translator and the normalizer end with their run"
-if selected "$label"; then
-  run_entrypoint "$label" PROVIDER=workersai CLOUDFLARE_ACCOUNT_ID=acct CLOUDFLARE_API_TOKEN=t
-  started=0; alive=""
+# helpers_gone LABEL PIDFILE COUNT
+# COUNT processes must have started, and none may still be alive. A killed
+# process can linger until init reaps it, so each gets two seconds.
+helpers_gone() {
+  local label="$1" file="$2" want="$3" started=0 alive="" pid tries
   while read -r pid; do
     started=$((started + 1)); tries=0
     while kill -0 "$pid" 2>/dev/null && [ "$tries" -lt 20 ]; do tries=$((tries + 1)); sleep 0.1; done
     kill -0 "$pid" 2>/dev/null && alive="$alive $pid"
-  done < <(cat "$HOME_DIR/helper-pids" 2>/dev/null)
-  if [ "$started" -ne 2 ]; then
-    bad "$label" "expected 2 helpers to start, saw $started"
+  done < <(cat "$file" 2>/dev/null)
+  [ -z "$alive" ] || kill -9 $alive 2>/dev/null
+  if [ "$started" -ne "$want" ]; then
+    bad "$label" "expected $want helpers to start, saw $started"
   elif [ -n "$alive" ]; then
-    kill -9 $alive 2>/dev/null
-    bad "$label" "still running after the run ended:$alive"
+    bad "$label" "still running afterwards:$alive"
   else
     ok "$label"
   fi
+}
+
+label="cleanup: the translator and the normalizer end with their run"
+if selected "$label"; then
+  run_entrypoint "$label" PROVIDER=workersai CLOUDFLARE_ACCOUNT_ID=acct CLOUDFLARE_API_TOKEN=t
+  helpers_gone "$label" "$HOME_DIR/helper-pids" 2
+fi
+
+# The EXIT trap is the only thing that ends a run the suite is stopped in the
+# middle of. The probe's work directory goes with it, so the pids are copied
+# out first. Its three are the translator, the normalizer and claude.
+label="cleanup: stopping the suite ends the run in progress"
+if selected "$label"; then
+  mkdir -p "$WORK/probe"; OUT="$WORK/probe.out"
+  INTERRUPT_PROBE="$WORK/probe" "$BASH" "${BASH_SOURCE[0]}" >"$OUT" 2>&1 &
+  probe=$!; tries=0
+  while [ "$tries" -lt 300 ] && kill -0 "$probe" 2>/dev/null; do
+    cat "$WORK/probe/home/helper-pids" >"$WORK/probe-pids" 2>/dev/null
+    [ "$(wc -l <"$WORK/probe-pids")" -ge 3 ] && break
+    tries=$((tries + 1)); sleep 0.1
+  done
+  kill -TERM "$probe" 2>/dev/null; wait "$probe" 2>/dev/null
+  helpers_gone "$label" "$WORK/probe-pids" 3
 fi
 
 # --- Result -----------------------------------------------------------------
