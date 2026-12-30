@@ -23,10 +23,14 @@ Without it, nothing changes.
 One directory per container name and agent, mounted read-write at
 `/claudebox-state`, with `STATE_DIR` naming it:
 
-    state.json        the StateStore's records
-    sessions/...      a copy of each referenced session's own file
-    lock              an flock held for the supervisor's life
-    state.json.rejected  the last file that was refused, for a look
+    claudebox-state.json           the StateStore's records
+    claudebox-sessions/...         a copy of each referenced session's own file
+    claudebox.lock                 an flock held for the supervisor's life
+    claudebox-state.json.rejected  the last file that was refused, for a look
+
+The names are claudebox's own because the store deletes what it doesn't know
+under `claudebox-sessions`, and `~/.codex` has a `sessions` too. A directory that
+already holds other files is a startup error, before any pass can touch them.
 
 The records are kept together: sessions, session_used, passes_done, rounds,
 reviewed, recalled, held, seen, owed, cut_group, plus the moment `PR_NEW` counts from.
@@ -58,7 +62,7 @@ is part of what has to match.
 After every pass that ends and after every cycle. `docker stop` kills the supervisor at once, so nothing waits for a
 shutdown. A success is recorded when its pass ends and no longer at the group's
 barrier, or a kill would lose the finished passes of a group whose slowest
-persona was still running. Session files go first and `state.json` last, each
+persona was still running. Session files go first and `claudebox-state.json` last, each
 through a temporary file and a rename.
 
 A write that fails is a WARN and the run carries on in memory. The directory then
@@ -66,9 +70,9 @@ holds the last good state, which is older and still consistent.
 
 ## When it is refused
 
-`state.json` must have this version, repository, agent, agent version, model and
+`claudebox-state.json` must have this version, repository, agent, agent version, model and
 working directory, and every field must validate. Otherwise the supervisor moves
-it to `state.json.rejected`, says why, and starts clean, which means the restart
+it to `claudebox-state.json.rejected`, says why, and starts clean, which means the restart
 hold and the recall. The agent's version counts because a CLI that can't read an
 older release's sessions would fail every pass, and three failures abandon a
 cycle.
@@ -111,11 +115,11 @@ never later than now.
 A pass runs with permissions bypassed as the same user as the supervisor. Assume
 it can write anything here.
 
-- Only `state.json` and session files are read back. Both startup wipes stay:
+- Only `claudebox-state.json` and session files are read back. Both startup wipes stay:
   `DSH_HOME`, and `CODEX_HOME` down to `auth.json`. Config, patches,
   instruction files and credentials are never copied either way.
 - Session files are found by name pattern, and paths are never taken from
-  `state.json`. No symlink is followed, on either side of a copy.
+  `claudebox-state.json`. No symlink is followed, on either side of a copy.
 - Nothing here is run or sourced, and the host never reads it. The launcher only
   creates the directory. It refuses a `.claudebox` that is a symlink, which a
   reviewed repository could contain.

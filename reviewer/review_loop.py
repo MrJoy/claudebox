@@ -40,7 +40,7 @@ import signals as signals_mod
 from common import ConfigError, Pair, die, log
 from decisions import Decider, Group
 from state import MemoryStateStore, StateStore
-from state_file import FileStateStore, SessionFiles
+from state_file import SESSIONS_NAME, FileStateStore, SessionFiles
 
 # What a cycle stopped for, and whether the next poll waits the backoff.
 # CYCLE_OK is falsy and the other two are truthy, so "should we back off" is
@@ -946,7 +946,7 @@ def open_state(
         },
         prompts=prompts,
         files=SessionFiles(agent, SessionFiles.root_for(agent, env),
-                           os.path.join(directory, "sessions")),
+                           os.path.join(directory, SESSIONS_NAME)),
         # Both send a session's first system text on every resume.
         keeps_prompt=agent in ("claude", "codex"),
     )

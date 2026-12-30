@@ -558,7 +558,7 @@ default.
 
 - **Session files are copied, never mounted.** The agent writes inside the
   container. `StateStore.checkpoint(finished)` copies the session of a pass that
-  just ended and then writes `state.json`, each through a rename. At startup only
+  just ended and then writes `claudebox-state.json`, each through a rename. At startup only
   the sessions a pair refers to are copied back. So a killed pass is undone to the
   last finished one, dsh's `session.lock` stays behind, and nothing else a pass
   left in the agent's folder reaches the next container. One file is enough for
@@ -569,7 +569,7 @@ default.
   still judged at the barrier.
 - **It is refused whole or used whole.** Version, repository, agent, agent
   version, model and working directory have to match and every field has to
-  validate, or the file is moved to `state.json.rejected` and the container starts
+  validate, or the file is moved to `claudebox-state.json.rejected` and the container starts
   clean, on the restart hold and the recall. The agent's version is in there
   because a CLI that can't read old sessions would fail every pass.
   `--export-sessions` changes the working directory, so switching it starts clean.
@@ -787,8 +787,8 @@ All config is via environment variables (`.env.example` documents them). `AGENT`
   `FileStateStore` drops all of a pair's records when its session file is gone.
   A new field in `StateStore` goes into `state_file.py`'s payload and loader as
   well, with a check on the way in and a new `VERSION`.
-- Nothing but `state.json` and files `SessionFiles.session_of` recognizes may be
-  read back from `STATE_DIR`, and no path may come out of `state.json`. A pass can
+- Nothing but `claudebox-state.json` and files `SessionFiles.session_of` recognizes may be
+  read back from `STATE_DIR`, and no path may come out of `claudebox-state.json`. A pass can
   write anything there. The startup wipes of `DSH_HOME` and `CODEX_HOME` stay for
   the same reason.
 - `Signal.own_head`, `own_head_since`, `own_finished` and `base_ref` are `compare=False`, and

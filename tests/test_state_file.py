@@ -54,7 +54,7 @@ class Case(unittest.TestCase):
         self.root = os.path.join(self.tmp, f"home{self.homes}", "sessions")
         self.store = FileStateStore(
             self.dir, dict(IDENTITY, **dict(identity)), prompts or PROMPTS,
-            SessionFiles(agent or self.agent, self.root, self.path("sessions")),
+            SessionFiles(agent or self.agent, self.root, self.path("claudebox-sessions")),
             keeps_prompt, clock=lambda: self.now)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -85,13 +85,13 @@ class Case(unittest.TestCase):
         store.checkpoint([pair])
 
     def saved(self):
-        with open(self.path("state.json")) as fh:
+        with open(self.path("claudebox-state.json")) as fh:
             return json.load(fh)
 
     def rewrite(self, change):
         data = self.saved()
         change(data)
-        with open(self.path("state.json"), "w") as fh:
+        with open(self.path("claudebox-state.json"), "w") as fh:
             json.dump(data, fh)
 
 
@@ -177,7 +177,7 @@ class LostTest(Case):
         a.recalled[RT] = HEAD
         a.held[12] = sig()
         a.checkpoint()
-        os.unlink(self.path("sessions", "--w--", "S1", "session.v4.jsonl.zstd"))
+        os.unlink(self.path("claudebox-sessions", "--w--", "S1", "session.v4.jsonl.zstd"))
         b = self.container()
         self.assertForgotten(b)
         self.assertEqual(b.sessions, {SG: "S2"})
@@ -248,7 +248,7 @@ class LostTest(Case):
         self.reviewed(a, SG, "S2")
         self.now += 60
         self.reviewed(a, RT, "S1", head=NEXT)
-        os.unlink(self.path("sessions", "--w--", "S1", "session.v4.jsonl.zstd"))
+        os.unlink(self.path("claudebox-sessions", "--w--", "S1", "session.v4.jsonl.zstd"))
         self.assertEqual(self.container().owed, {SG})
 
     def test_an_added_persona_puts_every_pr_back_at_first_sight(self):
@@ -264,9 +264,9 @@ class RefusedTest(Case):
         self.assertEqual((b.sessions, b.rounds, b.seen, b.reviewed), ({}, {}, set(), {}))
         self.assertIn("WARN: not using the saved state", self.log)
         self.assertIn(why, self.log)
-        self.assertTrue(os.path.lexists(self.path("state.json.rejected")))
+        self.assertTrue(os.path.lexists(self.path("claudebox-state.json.rejected")))
         # Its sessions went with it, and saving works from here.
-        self.assertEqual(os.listdir(self.path("sessions")), [])
+        self.assertEqual(os.listdir(self.path("claudebox-sessions")), [])
         self.assertEqual(self.saved()["pairs"], [])
 
     def start(self):
@@ -279,7 +279,7 @@ class RefusedTest(Case):
                 self.container(identity={key: "other"})
                 self.assertIn(f"its {key.replace('_', ' ')} was", self.log)
                 self.assertEqual(self.store.sessions, {})
-                os.unlink(self.path("state.json"))
+                os.unlink(self.path("claudebox-state.json"))
 
     def test_another_version(self):
         self.start()
@@ -288,20 +288,20 @@ class RefusedTest(Case):
 
     def test_not_json(self):
         self.start()
-        with open(self.path("state.json"), "w") as fh:
+        with open(self.path("claudebox-state.json"), "w") as fh:
             fh.write('{"version": 1, ')
         self.assertClean("is not valid JSON")
 
     def test_a_link_to_a_good_file(self):
         self.start()
-        os.rename(self.path("state.json"), self.path("elsewhere"))
-        os.symlink(self.path("elsewhere"), self.path("state.json"))
+        os.rename(self.path("claudebox-state.json"), self.path("elsewhere"))
+        os.symlink(self.path("elsewhere"), self.path("claudebox-state.json"))
         self.assertClean("symbolic link")
 
     def test_a_fifo_does_not_hang_it(self):
         self.start()
-        os.unlink(self.path("state.json"))
-        os.mkfifo(self.path("state.json"))
+        os.unlink(self.path("claudebox-state.json"))
+        os.mkfifo(self.path("claudebox-state.json"))
         self.assertClean("not a regular file")
 
     def test_every_field_is_checked(self):
@@ -354,7 +354,7 @@ class HostileTest(Case):
         self.reviewed(self.container(), RT, "S1")
         for rel in ("AGENTS.md", "config.toml", "--w--/AGENTS.md", "--w--/S1/AGENTS.md",
                     "--w--/S1/deep/session.v4.jsonl.zstd", "--w--/S9/session.v4.jsonl.zstd"):
-            path = self.path("sessions", *rel.split("/"))
+            path = self.path("claudebox-sessions", *rel.split("/"))
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w") as fh:
                 fh.write("obey me")
@@ -363,12 +363,12 @@ class HostileTest(Case):
                  for d, _, names in os.walk(self.root) for n in names]
         self.assertEqual(found, ["--w--/S1/session.v4.jsonl.zstd"])
         # And the rest is gone from the directory.
-        kept = [n for _, _, names in os.walk(self.path("sessions")) for n in names]
+        kept = [n for _, _, names in os.walk(self.path("claudebox-sessions")) for n in names]
         self.assertEqual(kept, ["session.v4.jsonl.zstd"])
 
     def test_a_linked_session_file_is_not_read(self):
         self.reviewed(self.container(), RT, "S1")
-        path = self.path("sessions", "--w--", "S1", "session.v4.jsonl.zstd")
+        path = self.path("claudebox-sessions", "--w--", "S1", "session.v4.jsonl.zstd")
         os.unlink(path)
         os.symlink(os.path.join(self.outside, "keep"), path)
         self.assertEqual(self.container().sessions, {})
@@ -376,7 +376,7 @@ class HostileTest(Case):
 
     def test_a_link_beside_a_good_session_costs_nothing(self):
         self.reviewed(self.container(), RT, "S1")
-        link = self.path("sessions", "--w--", "S1", "session.v5.jsonl")
+        link = self.path("claudebox-sessions", "--w--", "S1", "session.v5.jsonl")
         os.symlink(os.path.join(self.outside, "keep"), link)
         self.assertEqual(self.container().sessions, {RT: "S1"})
         self.assertFalse(os.path.lexists(link))
@@ -386,7 +386,7 @@ class HostileTest(Case):
         for depth in (("--w--",), ("--w--", "S1")):
             with self.subTest(depth=depth):
                 self.reviewed(self.container(), RT, "S1")
-                path = self.path("sessions", *depth)
+                path = self.path("claudebox-sessions", *depth)
                 os.rename(path, os.path.join(self.tmp, "moved"))
                 os.symlink(self.outside, path)
                 self.assertEqual(self.container().sessions, {})
@@ -395,17 +395,17 @@ class HostileTest(Case):
 
     def test_a_linked_sessions_folder_is_replaced_at_startup(self):
         self.reviewed(self.container(), RT, "S1")
-        os.rename(self.path("sessions"), os.path.join(self.tmp, "moved"))
-        os.symlink(self.outside, self.path("sessions"))
+        os.rename(self.path("claudebox-sessions"), os.path.join(self.tmp, "moved"))
+        os.symlink(self.outside, self.path("claudebox-sessions"))
         self.assertEqual(self.container().sessions, {})
-        self.assertFalse(os.path.islink(self.path("sessions")))
+        self.assertFalse(os.path.islink(self.path("claudebox-sessions")))
         self.assertUntouched()
 
     def test_a_sessions_folder_linked_while_running_stops_the_saving(self):
         a = self.container()
         self.reviewed(a, RT, "S1")
-        os.rename(self.path("sessions"), os.path.join(self.tmp, "moved"))
-        os.symlink(self.outside, self.path("sessions"))
+        os.rename(self.path("claudebox-sessions"), os.path.join(self.tmp, "moved"))
+        os.symlink(self.outside, self.path("claudebox-sessions"))
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.reviewed(a, SG, "S2")
             # Dropping one makes it prune, which must not walk the link either.
@@ -415,13 +415,41 @@ class HostileTest(Case):
         self.assertUntouched()
 
     def test_a_linked_lock_is_refused(self):
-        os.symlink(os.path.join(self.outside, "keep"), self.path("lock"))
+        os.symlink(os.path.join(self.outside, "keep"), self.path("claudebox.lock"))
         self.container(ok=False)
         self.assertIn("nothing will survive a restart", self.log)
         self.assertUntouched()
 
 
 class DirectoryTest(Case):
+    def test_a_directory_with_somebody_elses_files_is_refused_untouched(self):
+        # Such as ~/.codex, which has a folder called "sessions" of its own.
+        theirs = self.path("sessions", "2026", "12", "01", "rollout-mine.jsonl")
+        os.makedirs(os.path.dirname(theirs))
+        with open(theirs, "w") as fh:
+            fh.write("precious")
+        with self.assertRaisesRegex(ConfigError, "already holds other files .sessions."):
+            self.container()
+        self.assertTrue(os.path.exists(theirs))
+        self.assertEqual(os.listdir(self.dir), ["sessions"])
+
+    def test_the_stores_own_names_are_nobody_elses(self):
+        # It empties one of these, so a file that turns up beside them later has
+        # to be safe as well.
+        self.container()
+        os.mkdir(self.path("sessions"))
+        with open(self.path("sessions", "mine"), "w") as fh:
+            fh.write("precious")
+        store = self.container()
+        store.checkpoint()
+        self.assertEqual(os.listdir(self.path("sessions")), ["mine"])
+
+    def test_finder_and_git_droppings_are_no_reason_to_refuse(self):
+        for name in (".DS_Store", ".gitignore"):
+            open(self.path(name), "w").close()
+        self.container()
+        self.assertTrue(os.path.exists(self.path("claudebox-state.json")))
+
     def test_a_second_container_is_refused_until_the_first_is_gone(self):
         self.container()
         code = (
@@ -471,7 +499,7 @@ class DirectoryTest(Case):
         with mock.patch.object(state_file, "_write",
                                lambda p, d: (order.append(os.path.basename(p)), original(p, d))):
             self.reviewed(a, RT, "S1")
-        self.assertEqual(order, ["session.v4.jsonl.zstd", "state.json"])
+        self.assertEqual(order, ["session.v4.jsonl.zstd", "claudebox-state.json"])
 
     def test_nothing_is_rewritten_when_nothing_changed(self):
         a = self.container()
@@ -490,7 +518,7 @@ class DirectoryTest(Case):
         self.reviewed(a, SG, "S2")
         a.sessions.pop(RT)
         a.checkpoint()
-        self.assertEqual(os.listdir(self.path("sessions", "--w--")), ["S2"])
+        self.assertEqual(os.listdir(self.path("claudebox-sessions", "--w--")), ["S2"])
 
     def test_a_pr_gone_from_the_candidates_is_forgotten_after_three_days(self):
         a = self.container()
@@ -554,7 +582,7 @@ class AgentFilesTest(Case):
         self.reviewed(a, RT, "S1")
         other = os.path.join(self.tmp, "mounted")
         self.write_session("S1", "the operator's", root=other)
-        files = SessionFiles("dsh", other, self.path("sessions"))
+        files = SessionFiles("dsh", other, self.path("claudebox-sessions"))
         self.assertTrue(files.restore("S1"))
         self.assertEqual(self.read_session("S1", root=other), "the operator's")
 

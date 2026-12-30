@@ -3879,7 +3879,7 @@ class PersistTest(unittest.TestCase):
 
     def test_the_new_selector_counts_from_the_first_container(self):
         _, first, _ = self.container()
-        data = os.path.join(self.state, "state.json")
+        data = os.path.join(self.state, "claudebox-state.json")
         with open(data) as fh:
             text = fh.read()
         with open(data, "w") as fh:
@@ -3890,7 +3890,7 @@ class PersistTest(unittest.TestCase):
     def test_the_store_hears_which_prs_are_candidates(self):
         # It forgets the others in time. With the gate off nothing else names one.
         self.container(REVIEW_ON_CHANGE="0")
-        with open(os.path.join(self.state, "state.json")) as fh:
+        with open(os.path.join(self.state, "claudebox-state.json")) as fh:
             self.assertEqual([(p["pr"], p["seen"]) for p in json.load(fh)["prs"]], [(12, False)])
 
     def test_which_agents_keep_the_text_a_session_began_with(self):

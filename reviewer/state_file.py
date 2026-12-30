@@ -32,10 +32,14 @@ from common import ConfigError, Pair, log
 from state import MemoryStateStore
 
 VERSION = 1
-STATE_NAME = "state.json"
-REJECTED_NAME = "state.json.rejected"
-LOCK_NAME = "lock"
-SESSIONS_NAME = "sessions"
+# Names nothing else uses. The store deletes what it doesn't know under
+# SESSIONS_NAME, and ~/.codex and ~/.dsh both have a folder called "sessions".
+STATE_NAME = "claudebox-state.json"
+REJECTED_NAME = "claudebox-state.json.rejected"
+LOCK_NAME = "claudebox.lock"
+SESSIONS_NAME = "claudebox-sessions"
+# What may sit in a directory that is not ours yet.
+_IGNORED = {".DS_Store", ".gitignore"}
 
 MAX_STATE_BYTES = 16 * 1024 * 1024
 MAX_SESSION_BYTES = 100 * 1024 * 1024
@@ -351,8 +355,19 @@ class FileStateStore(MemoryStateStore):
 
         A directory another container holds is a startup error, because two
         would overwrite each other's records. One that can't be written is not:
-        the reviews matter more than the memory of them.
+        the reviews matter more than the memory of them. One that holds
+        somebody else's files is refused too: every pass could read and change
+        them.
         """
+        try:
+            here = set(os.listdir(self.directory)) - _IGNORED
+        except OSError:
+            here = set()  # the lock below says why
+        if here and not here & {LOCK_NAME, STATE_NAME, SESSIONS_NAME}:
+            raise ConfigError(
+                f"the state directory {self.directory} already holds other files "
+                f"({', '.join(sorted(here)[:3])}). A review pass can read and change "
+                "everything in it, so give claudebox an empty directory of its own.")
         try:
             self._lock_fd = os.open(
                 self._path(LOCK_NAME),
