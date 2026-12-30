@@ -3155,12 +3155,14 @@ class NoFindingsTest(unittest.TestCase):
 
     def setUp(self):
         self.lookups = []
+        self.modes = []
         self.posts = []
 
     def wire(self, *lookups, post_ok=True):
         queue = list(lookups)
 
-        def own_comments(pr):
+        def own_comments(pr, mode):
+            self.modes.append(mode)
             self.lookups.append(pr)
             return queue.pop(0) if queue else None
 
@@ -3187,6 +3189,7 @@ class NoFindingsTest(unittest.TestCase):
                        **self.wire(self.BEFORE, self.BEFORE))
         self.cycle(s, s.build_groups([(12, "plan")]))
         self.assertEqual(self.posts, [(12, "abcdef1234", "clean", "plan")])
+        self.assertEqual(self.modes, ["plan", "plan"])
 
     def test_no_post_when_a_persona_posted(self):
         after = gh.OwnComments("abcdef1234", frozenset({"c:1", "i:9"}), False)
@@ -3647,6 +3650,19 @@ class RecallTest(unittest.TestCase):
         s.owed.clear()
         self.assertEqual(s.pairs_to_run(groups[0], sig), [pair])
         self.assertNotIn(pair, s.reviewed)
+
+    def test_its_own_review_outranks_the_recalled_commit(self):
+        # Once a pair has reviewed a newer head here, a new session has to start
+        # from that one.
+        s = supervisor([ok("S1")], personas={"code": ["red_team"]})
+        sig = signals.Signal(self.HEAD, "code", "t9", own_finished=self.X)
+        s.note_signal(12, sig)
+        with contextlib.redirect_stdout(io.StringIO()):
+            s.run_cycle(s.build_groups([(12, "code")]), {12: sig})
+        pair = Pair(12, "code", "red_team")
+        s.sessions.pop(pair)
+        self.assertEqual(s.decider.round_line_for(pair),
+                         prompts.round_stanza("code", 3, self.HEAD))
 
     def test_no_finished_round_is_a_full_review(self):
         self.assertEqual(self._line(finished=""), [prompts.round_stanza("code", 1)] * 2)

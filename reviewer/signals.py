@@ -98,6 +98,7 @@ def newest_unsigned(entries: Iterable[Tuple[Optional[str], Optional[str]]]) -> s
 
 def covered_head(
     entries: Iterable[Tuple[Optional[str], Optional[str], Optional[str]]],
+    mode: str = "code",
 ) -> Tuple[str, str]:
     """The commit claudebox last recorded, and when its last word on it began.
 
@@ -136,7 +137,12 @@ def covered_head(
     def same(sha: str) -> bool:
         return sha.startswith(commit) or commit.startswith(sha)
 
-    spoke = supervisor_spoke(((stamp, body) for stamp, body, _sha in entries), commit)
+    said = [(stamp, body) for stamp, body, _sha in entries]
+    spoke = supervisor_spoke(said, commit)
+    if spoke and mode == "code" and not supervisor_spoke(said, commit, "code"):
+        # Only a plan round covered it, and the PR has lost its label since. The
+        # empty time keeps the restart hold off, so the code round happens.
+        return commit, ""
     if spoke:
         return commit, spoke
 
@@ -195,15 +201,18 @@ def _text(body: Optional[str]) -> str:
 
 
 def supervisor_spoke(
-    entries: Iterable[Tuple[Optional[str], Optional[str]]], head_oid: str
+    entries: Iterable[Tuple[Optional[str], Optional[str]]], head_oid: str,
+    *modes: str
 ) -> str:
     """When the supervisor last commented on this commit, or "".
+
+    After a round in one of `modes`, or in either when none is given.
 
     Entries are (timestamp, body). It takes the supervisor's exact text, not
     any signed comment that says the words: a persona writing them speaks for
     itself, not for the round.
     """
-    texts = _supervisor_texts(head_oid, "code", "plan")
+    texts = _supervisor_texts(head_oid, *(modes or ("code", "plan")))
     return max((stamp for stamp, body in entries
                 if isinstance(stamp, str) and stamp and _text(body) in texts), default="")
 

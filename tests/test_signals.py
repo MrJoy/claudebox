@@ -476,6 +476,22 @@ class LaunchHoldTest(unittest.TestCase):
             self.assertEqual(signals.no_findings_head(text), "abcdef1")
             self.assertEqual(signals.supervisor_spoke([("t2", text)], self.HEAD), "t2")
 
+    def test_a_plan_round_does_not_hold_the_code_review(self):
+        # The label came off while the container was down. Held, the PR would
+        # wait for a push before any code persona read it.
+        plan = ("t2", signals.no_findings_body(self.HEAD, "plan"), "abcdef1")
+        code = ("t3", signals.no_findings_body(self.HEAD), "abcdef1")
+
+        def held(mode, *seen):
+            head, since = signals.covered_head(seen, mode)
+            return signals.held_at_launch(signals.Signal(
+                self.HEAD, mode, "", own_head=head, own_head_since=since))
+        self.assertFalse(held("code", plan))
+        self.assertTrue(held("plan", plan))
+        self.assertTrue(held("code", plan, code))
+        # Plan comments from before the mark read like code ones.
+        self.assertTrue(held("plan", code))
+
     def test_no_findings_on_an_older_commit_answers_nothing_here(self):
         # After the reply, so taking it as the bound would hold the PR.
         self.assertFalse(self._held([
