@@ -174,6 +174,7 @@ class LostTest(Case):
         a = self.container()
         self.reviewed(a, RT, "S1")
         self.reviewed(a, SG, "S2")
+        a.recalled[RT] = HEAD
         a.held[12] = sig()
         a.checkpoint()
         os.unlink(self.path("sessions", "--w--", "S1", "session.v4.jsonl.zstd"))
