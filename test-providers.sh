@@ -38,8 +38,28 @@ done
 REAL_PYTHON3="$(command -v python3 || true)"
 [ -n "$REAL_PYTHON3" ] || { printf 'ERROR: python3 is required (the review supervisor is Python).\n' >&2; exit 1; }
 
-WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+# INTERRUPT_PROBE is the work directory to use when the interrupt case at the
+# end runs this script again. Passed in, because macOS's mktemp ignores TMPDIR
+# and the case has to find the pids the probe records.
+WORK="${INTERRUPT_PROBE:-$(mktemp -d)}"
+# The process group of the run in progress, if any. Emptied by stop_run.
+RUN_PID=""
+stop_run() {
+  [ -n "$RUN_PID" ] || return 0
+  kill -9 -- "-$RUN_PID" 2>/dev/null
+  RUN_PID=""
+}
+# The nested suite the interrupt case starts, if it is running. SIGTERM lets its
+# own trap end its run, which is in a process group this script can't see. Bash
+# starts it with SIGINT ignored, so Ctrl-C alone would leave it going.
+PROBE_PID=""
+stop_probe() {
+  [ -n "$PROBE_PID" ] || return 0
+  kill -TERM "$PROBE_PID" 2>/dev/null
+  wait "$PROBE_PID" 2>/dev/null
+  PROBE_PID=""
+}
+trap 'stop_probe; stop_run; rm -rf "$WORK"' EXIT
 BIN="$WORK/bin"; mkdir -p "$BIN"
 
 # gh answers PR label queries (mode routing reads them) and otherwise only needs
@@ -115,8 +135,9 @@ printf '#!/bin/sh\nexit 0\n' >"$BIN/sleep"
 # It also records whether it inherited VOYAGE_API_KEY, which belongs to kin-mcp
 # alone and must be gone from the environment before either helper starts, and
 # which upstream credentials it was handed: the translator is the one process
-# that is supposed to hold them.
-printf '#!/bin/sh\nprintf "%%s voyage=%%s cf=%%s openai=%%s" "$*" "${VOYAGE_API_KEY-<unset>}" "${CLOUDFLARE_API_TOKEN-<unset>}" "${OPENAI_API_KEY-<unset>}" >"$HOME/litellm-argv"\nexec tail -f /dev/null\n' >"$BIN/litellm"
+# that is supposed to hold them. Both helper stubs also note their pid, so a
+# case can check that neither outlives its run.
+printf '#!/bin/sh\nprintf "%%s voyage=%%s cf=%%s openai=%%s" "$*" "${VOYAGE_API_KEY-<unset>}" "${CLOUDFLARE_API_TOKEN-<unset>}" "${OPENAI_API_KEY-<unset>}" >"$HOME/litellm-argv"\necho $$ >>"$HOME/helper-pids"\nexec tail -f /dev/null\n' >"$BIN/litellm"
 printf '#!/bin/sh\nexit 0\n' >"$BIN/curl"
 
 # python3 has two callers now, and only one of them may be stubbed. The
@@ -136,6 +157,7 @@ cat >"$BIN/python3" <<'STUB'
 case "$1" in
   *workersai-shim.py)
     printf '%s upstream=%s port=%s voyage=%s cf=%s' "$*" "$SHIM_UPSTREAM_URL" "$SHIM_PORT" "${VOYAGE_API_KEY-<unset>}" "${CLOUDFLARE_API_TOKEN-<unset>}" >"$HOME/shim-argv"
+    echo $$ >>"$HOME/helper-pids"
     exec tail -f /dev/null ;;
   */reviewer/review_loop.py)
     shift; exec "$REAL_PYTHON3" "$REVIEWER_MAIN" "$@" ;;
@@ -273,6 +295,14 @@ run_entrypoint() {
   # captures per invocation. KINDEX_SRC names a path that never exists, so a
   # host with a store at the default /kindex-src cannot switch kindex on for
   # a case that did not ask for it; the kindex cases pass their own.
+  #
+  # `set -m` puts the run in a process group of its own, so stop_run can end
+  # everything it started. The entrypoint cannot do that itself: it finishes in
+  # an exec, which drops the EXIT trap that stops the translator and the
+  # normalizer. In the container they die with PID 1. Here they were left
+  # running, two for every case that uses the translator. stdin is /dev/null
+  # because a background group that reads the terminal is stopped, not refused.
+  set -m
   env -i PATH="$BIN:$PATH" HOME="$HOME_DIR" \
     ALLOW_UNHARDENED=1 \
     GITHUB_TOKEN=x GITHUB_REPOSITORY=owner/repo PR_IDS=1 \
@@ -281,8 +311,11 @@ run_entrypoint() {
     REAL_PYTHON3="$REAL_PYTHON3" REVIEWER_MAIN="$SCRIPT_DIR/reviewer/review_loop.py" \
     PERSONA_DIR="$SCRIPT_DIR/personas" PERSONAS=red_team \
     KINDEX_SRC="$HOME_DIR/nonexistent" \
-    "$@" "$BASH_BIN" "$ENTRYPOINT" >"$OUT" 2>&1 &
-  watchdog_wait $!
+    "$@" "$BASH_BIN" "$ENTRYPOINT" </dev/null >"$OUT" 2>&1 &
+  RUN_PID=$!
+  set +m
+  watchdog_wait "$RUN_PID"
+  stop_run
 }
 
 ok()   { PASS=$((PASS + 1)); printf 'ok   %s\n' "$1"; }
@@ -374,6 +407,15 @@ wires() {
     ok "$label"
   fi
 }
+
+# The interrupt probe: one run that the case at the end stops partway. The
+# claude stub hangs here, so the run is still going when the
+# signal lands, whatever the machine's speed.
+if [ -n "${INTERRUPT_PROBE:-}" ]; then
+  printf '#!/bin/sh\necho $$ >>"$HOME/helper-pids"\nexec tail -f /dev/null\n' >"$BIN/claude"
+  run_entrypoint probe PROVIDER=workersai CLOUDFLARE_ACCOUNT_ID=acct CLOUDFLARE_API_TOKEN=t
+  exit 1
+fi
 
 printf 'Running provider tests with %s (bash %s)\n\n' "$BASH_BIN" "$("$BASH_BIN" -c 'echo $BASH_VERSION')"
 
@@ -900,6 +942,50 @@ PRESEED_WORK=0 wires "seed: falls back to the mount point itself for a bare repo
 PRESEED_WORK=0 wires "seed: falls back to a network clone when nothing is mounted" \
   PROVIDER=ollama OLLAMA_API_KEY=k REPO_PATH=/nonexistent \
   -- "LOG:cloning owner/repo over the network"
+
+# --- Cleanup -----------------------------------------------------------------
+# helpers_gone LABEL PIDFILE COUNT
+# COUNT processes must have started, and none may still be alive. A killed
+# process can linger until init reaps it, so each gets two seconds.
+helpers_gone() {
+  local label="$1" file="$2" want="$3" started=0 alive="" pid tries
+  while read -r pid; do
+    started=$((started + 1)); tries=0
+    while kill -0 "$pid" 2>/dev/null && [ "$tries" -lt 20 ]; do tries=$((tries + 1)); sleep 0.1; done
+    kill -0 "$pid" 2>/dev/null && alive="$alive $pid"
+  done < <(cat "$file" 2>/dev/null)
+  [ -z "$alive" ] || kill -9 $alive 2>/dev/null
+  if [ "$started" -ne "$want" ]; then
+    bad "$label" "expected $want helpers to start, saw $started"
+  elif [ -n "$alive" ]; then
+    bad "$label" "still running afterwards:$alive"
+  else
+    ok "$label"
+  fi
+}
+
+label="cleanup: the translator and the normalizer end with their run"
+if selected "$label"; then
+  run_entrypoint "$label" PROVIDER=workersai CLOUDFLARE_ACCOUNT_ID=acct CLOUDFLARE_API_TOKEN=t
+  helpers_gone "$label" "$HOME_DIR/helper-pids" 2
+fi
+
+# The EXIT trap is the only thing that ends a run the suite is stopped in the
+# middle of. The probe's work directory goes with it, so the pids are copied
+# out first. Its three are the translator, the normalizer and claude.
+label="cleanup: stopping the suite ends the run in progress"
+if selected "$label"; then
+  OUT="$WORK/probe.out"
+  INTERRUPT_PROBE="$WORK/probe" "$BASH" "${BASH_SOURCE[0]}" >"$OUT" 2>&1 &
+  PROBE_PID=$!; tries=0
+  while [ "$tries" -lt 300 ] && kill -0 "$PROBE_PID" 2>/dev/null; do
+    cat "$WORK/probe/home/helper-pids" >"$WORK/probe-pids" 2>/dev/null
+    [ "$(wc -l <"$WORK/probe-pids")" -ge 3 ] && break
+    tries=$((tries + 1)); sleep 0.1
+  done
+  stop_probe
+  helpers_gone "$label" "$WORK/probe-pids" 3
+fi
 
 # --- Result -----------------------------------------------------------------
 printf '\n%d passed, %d failed' "$PASS" "$FAIL"
