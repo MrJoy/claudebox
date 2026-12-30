@@ -2,8 +2,9 @@
 
 Everything the gate, the round ladder and the cut accounting remember lives
 here. Local mode keeps all of it in memory, which is MemoryStateStore and is
-the only implementation today; the hosted control plane supplies a SQL-backed
-one through the same interface.
+the default; with STATE_DIR set it is state_file.FileStateStore, which writes the
+same records to a mounted directory. The hosted control plane supplies a
+SQL-backed one through the same interface.
 
 The per-pair records are MutableMappings rather than methods so a store can
 present a table the way MemoryStateStore presents a dict, and the decision
@@ -11,7 +12,7 @@ core reads and writes either without knowing which it holds.
 """
 
 from abc import ABC, abstractmethod
-from typing import Dict, MutableMapping, Optional, Set, Tuple
+from typing import Dict, Iterable, MutableMapping, Optional, Set, Tuple
 
 import signals as signals_mod
 from common import Pair
@@ -19,6 +20,19 @@ from common import Pair
 
 class StateStore(ABC):
     """What the decision core remembers between passes and between cycles."""
+
+    # True when a new process gets these records back.
+    survives_restart = False
+
+    def checkpoint(self, finished: Iterable[Pair] = ()) -> None:
+        """The records are consistent; a store that writes them may do so now.
+
+        `finished` are the pairs whose pass just ended, whose session files are
+        therefore complete. Siblings may still be running.
+        """
+
+    def note_candidates(self, numbers: Iterable[int]) -> None:
+        """This poll's candidate PRs, for a store that has to stay small."""
 
     @property
     @abstractmethod
@@ -56,6 +70,14 @@ class StateStore(ABC):
 
         A pair whose PR still fingerprints the same has nothing new to read,
         so it does not run.
+        """
+
+    @property
+    @abstractmethod
+    def reviewed_at(self) -> MutableMapping[Pair, float]:
+        """When each pair last finished a review, in epoch seconds.
+
+        Apart from session_used, which a limit and a rotation both clear.
         """
 
     @property
@@ -121,12 +143,11 @@ class StateStore(ABC):
 
 
 class MemoryStateStore(StateStore):
-    """Today's dicts. Lost on restart, deliberately.
+    """Plain dicts. Lost on restart unless a subclass writes them out.
 
-    A restart re-reviews each pair once and may re-comment once. Persisting
-    any one of these without the session map would be worse: a fingerprint
-    or a round count that outlived a restart would tell a fresh session that
-    has never read the PR that it already had.
+    They survive together or not at all. A fingerprint or a round count that
+    outlived a restart without its session would tell a fresh session that has
+    never read the PR that it already had.
     """
 
     def __init__(self) -> None:
@@ -135,6 +156,7 @@ class MemoryStateStore(StateStore):
         self._passes_done: Dict[Pair, int] = {}
         self._rounds: Dict[Pair, int] = {}
         self._reviewed: Dict[Pair, signals_mod.Signal] = {}
+        self._reviewed_at: Dict[Pair, float] = {}
         self._recalled: Dict[Pair, str] = {}
         self._held: Dict[int, signals_mod.Signal] = {}
         self._seen: Set[int] = set()
@@ -161,6 +183,10 @@ class MemoryStateStore(StateStore):
     @property
     def reviewed(self) -> Dict[Pair, "signals_mod.Signal"]:
         return self._reviewed
+
+    @property
+    def reviewed_at(self) -> Dict[Pair, float]:
+        return self._reviewed_at
 
     @property
     def recalled(self) -> Dict[Pair, str]:

@@ -20,7 +20,7 @@ import stat
 import subprocess
 import sys
 import time
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from typing import Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -39,7 +39,8 @@ import repo_config
 import signals as signals_mod
 from common import ConfigError, Pair, die, log
 from decisions import Decider, Group
-from state import MemoryStateStore
+from state import MemoryStateStore, StateStore
+from state_file import SESSIONS_NAME, FileStateStore, SessionFiles
 
 # What a cycle stopped for, and whether the next poll waits the backoff.
 # CYCLE_OK is falsy and the other two are truthy, so "should we back off" is
@@ -416,8 +417,8 @@ class Supervisor:
     attributes and methods that used to hold that logic here delegate to it, so
     the state reads the same from outside as it always has.
 
-    The state is in memory, so a container restart re-reviews each PR once
-    per persona and may re-comment once. The hosted control plane builds its
+    The state is in memory unless `state` is a store that writes it out, which
+    main passes when the operator mounted a directory for it. The hosted control plane builds its
     own Decider over its own store; it does not build a Supervisor.
     """
 
@@ -439,6 +440,7 @@ class Supervisor:
         post_no_findings: Optional[Callable[[int, str, bool, str], bool]] = None,
         session_max_idle: int = 0,
         clock: Callable[[], float] = time.time,
+        state: Optional[StateStore] = None,
     ):
         self.agent = agent
         # The supervisor's one comment. Both or neither: with either missing,
@@ -452,7 +454,7 @@ class Supervisor:
         self.mcp_args = mcp_args
         self.cwd = cwd
         self.max_concurrent = max_concurrent
-        self.state = MemoryStateStore()
+        self.state = MemoryStateStore() if state is None else state
         self.decider = Decider(
             state=self.state,
             personas=personas,
@@ -539,7 +541,10 @@ class Supervisor:
             return max(1, min(self.max_concurrent, len(to_run)))
         return max(1, len(to_run))
 
-    def run_group(self, group: Group, to_run: Sequence[Pair]) -> Dict[Pair, "passes.PassResult"]:
+    def run_group(
+        self, group: Group, to_run: Sequence[Pair],
+        on_done: Optional[Callable[[Pair, "passes.PassResult"], None]] = None,
+    ) -> Dict[Pair, "passes.PassResult"]:
         """Run to_run in phases, each phase concurrent, and wait for all of them.
 
         Still one group: one result dict, one cut, one debt, and the limit and
@@ -554,6 +559,9 @@ class Supervisor:
         findings that were never posted. The unstarted pairs have no result,
         which is the state a pool refusal leaves a pair in, and run_cycle owes
         them the same way.
+
+        `on_done` is called on this thread as each pass ends, ahead of its
+        slower siblings.
         """
         results: Dict[Pair, passes.PassResult] = {}
         if not to_run:
@@ -565,12 +573,13 @@ class Supervisor:
                 log(f"phase {phase} of PR #{group.pr} [{group.mode}] not started: an "
                     "earlier phase hit a limit; leaving it for the next cycle.")
                 break
-            if not self._run_phase(group, batch, results):
+            if not self._run_phase(group, batch, results, on_done):
                 break
         return results
 
     def _run_phase(
-        self, group: Group, batch: Sequence[Pair], results: Dict[Pair, "passes.PassResult"]
+        self, group: Group, batch: Sequence[Pair], results: Dict[Pair, "passes.PassResult"],
+        on_done: Optional[Callable[[Pair, "passes.PassResult"], None]] = None,
     ) -> bool:
         """One phase under its own pool. False when the pool refused a pass.
 
@@ -596,8 +605,11 @@ class Supervisor:
                         "leaving it and the rest of its group for the next cycle.")
                     submitted_all = False
                     break
-            for future, pair in futures.items():
+            for future in as_completed(futures):
+                pair = futures[future]
                 results[pair] = future.result()
+                if on_done is not None:
+                    on_done(pair, results[pair])
         return submitted_all
 
     def _dispatch(self, pair: Pair) -> "passes.PassResult":
@@ -752,7 +764,15 @@ class Supervisor:
             for pair in to_run:
                 self.decider.rotate_if_idle(pair)
             before = self._before_round(group, to_run)
-            results = self.run_group(group, to_run)
+
+            def record(pair: Pair, result, signal=signal) -> None:
+                # Now rather than at the barrier, so a container killed while
+                # the slowest persona runs has kept what the others finished.
+                # Nothing in the group reads another pair's records.
+                if result.rc == 0:
+                    self._record_success(pair, result, signal)
+
+            results = self.run_group(group, to_run, on_done=record)
 
             any_success = False
             group_failures = 0
@@ -771,7 +791,6 @@ class Supervisor:
                     continue
                 if result.rc == 0:
                     any_success = True
-                    self._record_success(pair, result, signal)
                     if result.switched:
                         switched_here.add(pair)
                 elif result.limited:
@@ -824,6 +843,7 @@ class Supervisor:
                 break
 
         skipped = self.decider.settle_cycle(ordered, cut_index, cut_owes, signals_by_pr)
+        self.state.checkpoint()
         if cut_index is None:
             return outcome
         if skipped:
@@ -889,12 +909,56 @@ class Supervisor:
         self, pair: Pair, result, signal: Optional["signals_mod.Signal"] = None
     ) -> None:
         self.decider.record_success(pair, result, signal)
+        self.state.checkpoint([pair])
 
     def _record_limit(self, pair: Pair, result) -> None:
         self.decider.record_limit(pair, result)
+        self.state.checkpoint([pair])
 
     def _record_failure(self, pair: Pair) -> None:
         self.decider.record_failure(pair)
+        self.state.checkpoint()
+
+def open_state(
+    env: Mapping[str, str], agent: str, model: str, work_repo: str,
+    prompts: Dict[Tuple[str, str], str],
+) -> StateStore:
+    """The store STATE_DIR asks for, or the in-memory one."""
+    directory = env.get("STATE_DIR", "").strip()
+    if not directory:
+        if env.get("PERSIST", "").strip().lower() not in ("", "0", "false", "no"):
+            # The launcher turns PERSIST into the mount and refuses a value it
+            # doesn't know. A plain docker run passes the env file along and does
+            # neither, so anything but off is worth the warning.
+            log("WARN: PERSIST is set but no state directory is mounted; nothing will "
+                "survive this container. Start it with claudebox.sh, or mount a directory "
+                "and set STATE_DIR.")
+        return MemoryStateStore()
+    if not os.path.isdir(directory):
+        raise ConfigError(
+            f"STATE_DIR is {directory}, which is not a directory in the container. "
+            "With PERSIST=1 in the env file, claudebox.sh mounts one and sets it.")
+    try:
+        # A CLI that can't read an older release's sessions would fail every
+        # pass, so its version is part of what has to match.
+        version = subprocess.run([agent, "--version"], capture_output=True, text=True,
+                                 check=False, timeout=60).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ConfigError(f"could not ask {agent} for its version: {exc}")
+    store = FileStateStore(
+        directory,
+        identity={
+            "repository": env.get("GITHUB_REPOSITORY", ""), "agent": agent,
+            "agent_version": version, "model": model, "working_directory": work_repo,
+        },
+        prompts=prompts,
+        files=SessionFiles(agent, SessionFiles.root_for(agent, env),
+                           os.path.join(directory, SESSIONS_NAME)),
+        # Both send a session's first system text on every resume.
+        keeps_prompt=agent in ("claude", "codex"),
+    )
+    return store if store.open() else MemoryStateStore()
+
 
 def preflight(env: Mapping[str, str]) -> Tuple[str, Dict[str, List[personas_mod.Persona]]]:
     """The PR selector and both modes' persona sets.
@@ -994,6 +1058,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         notice = repo_config.local_mode_notice(work_repo)
         if notice:
             log(notice)
+        prompts = {(m, p.id): p.prompt for m, ps in resolved.items() for p in ps}
+        state = open_state(env, agent, review_model, work_repo, prompts)
 
         # A clone this container has run before comes back LOCKED: the process
         # that locked it recorded the modes in memory and took them with it,
@@ -1077,7 +1143,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     supervisor = Supervisor(
         personas=persona_ids,
-        persona_prompts={(m, p.id): p.prompt for m, ps in resolved.items() for p in ps},
+        persona_prompts=prompts,
         review_prompts=built.review,
         followup_prompts=built.followup,
         model=review_model,
@@ -1094,15 +1160,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         post_no_findings=lambda n, head, new, mode: gh.post_no_findings(
             n, head, env, new, mode, run=subprocess.run),
         session_max_idle=session_max_idle,
+        state=state,
     )
     tracker = signals_mod.Tracker()
 
     # The "new" selector's cutoff: captured once here, at supervisor start, and
     # held fixed so the window does not slide forward each cycle. It resets to
-    # now on a container restart, matching the in-memory stance of the session
-    # map, reviewed, and Tracker. Used by "new", and by "assignee" or "author"
+    # now on a container restart, unless the store that survives one kept it
+    # with the rest. Used by "new", and by "assignee" or "author"
     # when PR_NEW narrows it.
-    started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    started_at = state.started_at if isinstance(state, FileStateStore) else time.strftime(
+        "%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     if gh.wants_new(selector, env):
         log(f"Selecting PRs created after {started_at}.")
     excluded = gh.excluded_prs(env)
@@ -1154,6 +1222,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             log(f"Candidate PRs ({selector}): "
                 + " ".join(f"{s.number}:{s.mode}" for s in snapshots))
 
+        state.note_candidates(s.number for s in snapshots)
         signals_by_pr = {}
         if gate_on:
             now = time.time()

@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import os
 import shutil
 import sqlite3
@@ -11,6 +12,7 @@ import threading
 import time
 import unittest
 from dataclasses import replace
+from unittest import mock
 
 import _path  # noqa: F401
 
@@ -3276,7 +3278,7 @@ class NoFindingsTest(unittest.TestCase):
         rt = self.RT
 
         class Refusing(FakeSupervisor):
-            def run_group(inner, group, to_run):
+            def run_group(inner, group, to_run, on_done=None):
                 return {rt: ok()}
 
         defaults = dict(
@@ -3504,6 +3506,17 @@ class RoundsTest(unittest.TestCase):
         self.cycle(s)
         self.assertEqual(s.round_for(self.RT), 3)
 
+    def test_only_a_finished_review_is_timed(self):
+        clock = iter([100.0, 100.0, 200.0, 200.0])
+        s = supervisor([ok("S1"), limited("S1")], personas={"code": ["red_team"]},
+                       clock=lambda: next(clock))
+        sig = signals.Signal("a" * 40, "code", "")
+        with contextlib.redirect_stdout(io.StringIO()):
+            s.run_cycle(s.build_groups([(12, "code")]), {12: sig})
+            at = dict(s.state.reviewed_at)
+            s.run_cycle(s.build_groups([(12, "code")]), {12: signals.Signal("b" * 40, "code", "")})
+        self.assertEqual((at, s.state.reviewed_at), ({self.RT: 100.0}, at))
+
     def test_failure_does_not_advance_the_round(self):
         s = supervisor([ok("S1"), failed()], personas={"code": ["red_team"]})
         self.cycle(s)
@@ -3684,6 +3697,262 @@ class RecallTest(unittest.TestCase):
         self._line(finished="")
         self.sup.note_signal(12, signals.Signal("c" * 40, "code", "t9", own_finished=self.X))
         self.assertEqual(self.sup.round_for(Pair(12, "code", "sage")), 1)
+
+
+    def test_a_pair_the_store_remembers_is_left_as_it_is(self):
+        # A store that survives restarts can bring back one persona's records
+        # and not another's.
+        s = supervisor([], personas={"code": ["red_team", "sage", "sme", "x"]})
+        s.rounds[Pair(12, "code", "red_team")] = 4
+        s.sessions[Pair(12, "code", "sme")] = "S1"  # a limit cut its first pass
+        sig = signals.Signal(self.HEAD, "code", "t9", own_finished=self.X)
+        self.assertIn("claudebox finished a round", s.note_signal(12, sig))
+        self.assertEqual({p.persona: s.round_for(p) for p in s.build_groups([(12, "code")])[0].pairs},
+                         {"red_team": 5, "sage": 2, "sme": 1, "x": 2})
+
+    def test_nothing_is_said_when_every_pair_is_remembered(self):
+        s = supervisor([], personas={"code": ["red_team"]})
+        s.rounds[Pair(12, "code", "red_team")] = 4
+        self.assertIsNone(s.note_signal(
+            12, signals.Signal(self.HEAD, "code", "t9", own_finished=self.X)))
+
+
+class CheckpointTest(unittest.TestCase):
+    """When the loop tells the store its records can be written."""
+
+    RT, SG = Pair(12, "code", "red_team"), Pair(12, "code", "sage")
+
+    def _supervisor(self, results, **kw):
+        calls = []
+
+        class Store(review_loop.MemoryStateStore):
+            def checkpoint(inner, finished=()):
+                calls.append((tuple(finished), dict(inner.sessions), set(inner.owed)))
+        return supervisor(results, state=Store(), **kw), calls
+
+    def _run(self, s, *pairs):
+        with contextlib.redirect_stdout(io.StringIO()):
+            s.run_cycle(grouped(*pairs))
+
+    def test_after_each_pass_with_its_pair_and_after_the_cycle(self):
+        s, calls = self._supervisor([ok("S1"), ok("S2")])
+        self._run(s, self.RT, self.SG)
+        self.assertEqual([c[0] for c in calls], [(self.RT,), (self.SG,), ()])
+        self.assertEqual(calls[0][1], {self.RT: "S1"})
+
+    def test_a_limited_pass_is_kept_and_the_debt_with_it(self):
+        s, calls = self._supervisor([limited("S1")])
+        self._run(s, self.RT)
+        # The debt at once, not when the cycle settles: killed in between, the
+        # session would be there and nothing would say its review is not.
+        self.assertEqual(calls[0], ((self.RT,), {self.RT: "S1"}, {self.RT}))
+        self.assertIn(self.RT, calls[-1][2])
+
+    def test_a_failure_drops_the_session_from_the_store_too(self):
+        s, calls = self._supervisor([failed()])
+        s.sessions[self.RT] = "S1"
+        self._run(s, self.RT)
+        # Once for the failure and once for the cycle.
+        self.assertEqual(calls, [((), {}, set())] * 2)
+
+    def test_a_finished_pass_does_not_wait_for_a_slower_sibling(self):
+        # docker stop kills the supervisor at once. What finished before it
+        # must not depend on what had not.
+        s, calls = self._supervisor([], max_concurrent=0)
+        waited = []
+
+        def run_one(pair, prompt, session_id):
+            if pair == self.SG:
+                deadline = time.monotonic() + 20
+                while not calls and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                waited.append([c[0] for c in calls])
+            return ok("S-" + pair.persona)
+        s._run_one = run_one
+        self._run(s, self.RT, self.SG)
+        self.assertEqual(waited, [[(self.RT,)]])
+
+
+class PersistTest(unittest.TestCase):
+    """STATE_DIR, driven through main(): one call is one container."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp, self.n = tmp.name, 0
+        self.state = os.path.join(self.tmp, "state")
+        os.mkdir(self.state)
+        self.repo = scratch_repo(self)
+        self.stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600))
+
+    def container(self, head="a" * 40, mode="code", persist=True, version="1.0",
+                  limit=(), killed=False, covered=False, **env):
+        """(what each pass was given, the cutoffs asked for, the log)"""
+        self.n += 1
+        home = os.path.join(self.tmp, f"home{self.n}")
+        passes_run, cutoffs, stores = [], [], []
+
+        def run_pass(**kw):
+            sid = kw["session_id"] or f"S{self.n}-{kw['pair'].persona}"
+            folder = os.path.join(home, "sessions", "--w--", sid)
+            os.makedirs(folder, exist_ok=True)
+            with open(os.path.join(folder, "session.v4.jsonl.zstd"), "a") as fh:
+                fh.write("turn\n")
+            passes_run.append((kw["pair"].persona, kw["session_id"],
+                               kw["persona_prompt"].rsplit("This is ", 1)[1][:7]))
+            return limited(sid) if kw["pair"].persona in limit else ok(sid)
+
+        def enumerate_prs(*a, since=None, **k):
+            cutoffs.append(since)
+            return [gh.PRSnapshot(12, mode, head, self.stamp)]
+
+        def run(argv, **kw):
+            return subprocess.CompletedProcess(
+                argv, 0, version if list(argv) == ["dsh", "--version"] else "", "")
+
+        opened = review_loop.FileStateStore.open
+
+        def spy(store):
+            stores.append(store)
+            return opened(store)
+        base = dict(
+            WORK_REPO=self.repo, REVIEW_MODEL="m", MAX_CYCLES="1", PERSONAS="red_team,sage",
+            PLAN_PERSONAS="red_team", REVIEW_INTERVAL_SECONDS="0", AGENT="dsh",
+            OLLAMA_API_KEY="k", DSH_HOME=home)
+        if persist:
+            base["STATE_DIR"] = self.state
+        base.update(env)
+        with mock.patch.dict(os.environ, preflight_env(**base), clear=True), \
+                mock.patch.object(review_loop.dsh_pass, "run_pass", run_pass), \
+                mock.patch.object(review_loop.gh, "enumerate_candidate_prs", enumerate_prs), \
+                mock.patch.object(review_loop.gh, "pr_signal", lambda s, env, **kw: signals.Signal(
+                    s.head_oid, s.mode, "", own_head=s.head_oid if covered else "",
+                    own_head_since="t2" if covered else "")), \
+                (mock.patch.object(review_loop.Decider, "settle_cycle", side_effect=SystemExit)
+                 if killed else contextlib.nullcontext()), \
+                mock.patch.object(review_loop.time, "sleep"), \
+                mock.patch.object(review_loop.gh, "own_comments", lambda *a, **k: None), \
+                mock.patch.object(review_loop.subprocess, "run", run), \
+                mock.patch.object(review_loop.FileStateStore, "open", spy), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            try:
+                review_loop.main([])
+            except SystemExit:
+                if not killed:
+                    raise
+        for store in stores:
+            os.close(store._lock_fd)  # the container is gone
+        return passes_run, cutoffs, out.getvalue()
+
+    def test_an_unchanged_pr_is_left_alone_and_a_changed_one_resumes(self):
+        first, _, log = self.container()
+        self.assertEqual(first, [("red_team", None, "round 1"), ("sage", None, "round 1")])
+        self.assertIn("No saved state yet", log)
+        again, _, log = self.container()
+        self.assertEqual(again, [])
+        self.assertIn("Unchanged since their last review: #12", log)
+        moved, _, _ = self.container(head="b" * 40)
+        self.assertEqual(moved, [("red_team", "S1-red_team", "round 2"),
+                                 ("sage", "S1-sage", "round 2")])
+
+    def test_a_review_a_limit_cut_is_still_owed_after_a_kill(self):
+        # Its session is there and its siblings' comments cover the head. Here a
+        # new persona has put the PR back at first sight, so GitHub decides, and
+        # it says held. The session on its own must not pass for a review. Sage
+        # runs last, and a limit keeps it from starting.
+        for killed in (True, False):
+            with self.subTest(killed=killed):
+                self.setUp()
+                self.container(PERSONAS="minimalist,red_team,sage", limit=("red_team",),
+                               killed=killed)
+                again, _, _ = self.container(
+                    covered=True, PERSONAS="minimalist,red_team,sage,sme")
+                self.assertEqual(again, [("red_team", "S1-red_team", "round 1"),
+                                         ("sage", None, "round 1")])
+
+    def test_a_limited_pass_on_an_unmoved_pr_runs_again(self):
+        self.container()
+        self.container(head="b" * 40, limit=("sage",), killed=True)
+        again, _, _ = self.container(head="b" * 40)
+        self.assertEqual(again, [("sage", "S1-sage", "round 2")])
+
+    def test_a_limit_on_a_head_it_had_reviewed_still_leaves_a_debt(self):
+        # The fingerprint matches and there is a session, so only the saved debt
+        # tells the next container that the pass never finished.
+        self.container(MAX_PASSES_PER_SESSION="1")
+        self.container(MAX_PASSES_PER_SESSION="1", limit=("sage",), killed=True)
+        again, _, _ = self.container()
+        self.assertIn(("sage", "S2-sage", "round 2"), again)
+
+    def test_without_it_every_container_starts_over(self):
+        self.container(persist=False)
+        again, _, _ = self.container(persist=False)
+        self.assertEqual([p[1:] for p in again], [(None, "round 1")] * 2)
+        self.assertEqual(os.listdir(self.state), [])
+
+    def test_the_gate_off_still_resumes(self):
+        self.container(REVIEW_ON_CHANGE="0")
+        again, _, _ = self.container(REVIEW_ON_CHANGE="0")
+        self.assertEqual(again, [("red_team", "S1-red_team", "round 2"),
+                                 ("sage", "S1-sage", "round 2")])
+
+    def test_another_release_of_the_agent_starts_clean(self):
+        self.container()
+        again, _, log = self.container(version="2.0")
+        self.assertEqual([p[1] for p in again], [None, None])
+        self.assertIn("its agent version was '1.0' and is now '2.0'", log)
+
+    def test_the_plan_cap_outlives_the_container(self):
+        first, _, log = self.container(mode="plan", PLAN_MAX_ROUNDS="1")
+        self.assertEqual(len(first), 1)
+        self.assertIn("until the cap is raised or the saved state is deleted", log)
+        again, _, log = self.container(mode="plan", head="b" * 40, PLAN_MAX_ROUNDS="1")
+        self.assertEqual(again, [])
+        self.assertIn("Finished reviewing (PLAN_MAX_ROUNDS reached): #12", log)
+        raised, _, _ = self.container(mode="plan", head="b" * 40, PLAN_MAX_ROUNDS="2")
+        self.assertEqual(raised, [("red_team", "S1-red_team", "round 2")])
+
+    def test_the_new_selector_counts_from_the_first_container(self):
+        _, first, _ = self.container()
+        data = os.path.join(self.state, "claudebox-state.json")
+        with open(data) as fh:
+            text = fh.read()
+        with open(data, "w") as fh:
+            fh.write(text.replace(first[0], "2020-01-01T00:00:00Z"))
+        _, second, _ = self.container()
+        self.assertEqual(second, ["2020-01-01T00:00:00Z"])
+
+    def test_the_store_hears_which_prs_are_candidates(self):
+        # It forgets the others in time. With the gate off nothing else names one.
+        self.container(REVIEW_ON_CHANGE="0")
+        with open(os.path.join(self.state, "claudebox-state.json")) as fh:
+            self.assertEqual([(p["pr"], p["seen"]) for p in json.load(fh)["prs"]], [(12, False)])
+
+    def test_which_agents_keep_the_text_a_session_began_with(self):
+        got = {}
+        for agent in ("claude", "codex", "dsh"):
+            with mock.patch.object(review_loop, "FileStateStore") as store, \
+                    mock.patch.object(review_loop.subprocess, "run", lambda *a, **k:
+                                      subprocess.CompletedProcess(a[0], 0, "1", "")):
+                review_loop.open_state({"STATE_DIR": self.state, "HOME": "/h"}, agent, "m",
+                                       "/w", {})
+                got[agent] = store.call_args.kwargs["keeps_prompt"]
+        self.assertEqual(got, {"claude": True, "codex": True, "dsh": False})
+
+    def test_persist_without_a_mount_is_said_out_loud(self):
+        # A plain docker run hands the env file on and mounts nothing.
+        for value, warned in (("1", True), ("Yes", True), ("maybe", True), ("0", False),
+                              ("False", False), ("no", False), ("", False), (None, False)):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                store = review_loop.open_state(
+                    {} if value is None else {"PERSIST": value}, "dsh", "m", "/w", {})
+            self.assertFalse(store.survives_restart)
+            self.assertEqual("PERSIST is set but no state directory" in out.getvalue(), warned)
+
+    def test_a_state_dir_nobody_mounted_is_a_startup_error(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.container(STATE_DIR=os.path.join(self.tmp, "nowhere"))
+        self.assertIn("With PERSIST=1 in the env file, claudebox.sh mounts one", err.getvalue())
 
 
 class SystemPromptTest(unittest.TestCase):

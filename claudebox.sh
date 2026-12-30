@@ -449,6 +449,67 @@ resolve_kindex() {
   announce "kindex: profile ${profile:-(none)} via ${source:-legacy}, store $abs, mounted read-only; reviewers can read all of it (--no-kindex to opt out)"
 }
 
+# The value of KEY in the env file, without the quotes docker would keep.
+env_file_value() {
+  sed -n -E "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$ENV_FILE" \
+    | tail -n 1 | tr -d '\r' | sed -E 's/[[:space:]]+$//; s/^"(.*)"$/\1/; s/^'"'(.*)'"'$/\1/'
+}
+
+# PERSIST=1 in the env file: mount a directory for the supervisor's records and
+# session files. Set there and nowhere else, so no `run` can forget it. `test` is
+# thrown away afterwards and never gets the directory: it would be refused while
+# the reviewer is up, and trying another model would reset what the reviewer
+# saved. mount_state AGENT REPO_ABS ("" without a mounted repo).
+# The host creates the directory and never reads it: a review pass can write
+# anything in there.
+mount_state() {
+  local agent="$1" repo_abs="$2" on dir top="" part users
+  on="$(env_file_value PERSIST)"
+  dir="$(env_file_value PERSIST_DIR)"
+  case "$on" in
+    1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]) ;;
+    "") [ -z "$dir" ] || log "WARN: PERSIST_DIR is set in $ENV_FILE but PERSIST is not, so nothing is kept. Add PERSIST=1."
+        return 0 ;;
+    0|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]) return 0 ;;
+    *) die "PERSIST in $ENV_FILE must be 1 or 0 (got '$on')." ;;
+  esac
+  if [ "$COMMAND" = test ]; then
+    log "test neither reads nor saves the state PERSIST keeps for run."
+    # Over the env file's, or the supervisor would warn that nothing is mounted.
+    RUN_FLAGS+=(-e PERSIST=0)
+    return 0
+  fi
+  case "$agent" in claude|codex|dsh) ;; *) die "PERSIST=1: AGENT must be claude, codex, or dsh (got '$agent')." ;; esac
+  if [ -n "$dir" ]; then
+    # The env file is no shell script, so nothing else expands the tilde.
+    case "$dir" in
+      "~/"*) dir="$HOME/${dir#"~/"}" ;;
+      /*) ;;
+      *) die "PERSIST_DIR in $ENV_FILE must be an absolute path or start with ~/ (got '$dir')." ;;
+    esac
+  else
+    [ -n "$repo_abs" ] || die "PERSIST=1 keeps its directory in the mounted repo; with --no-repo, set PERSIST_DIR in $ENV_FILE."
+    case "$NAME" in .*|*/*) die "PERSIST=1: '$NAME' can't be used as a directory name; set PERSIST_DIR in $ENV_FILE." ;; esac
+    top="$repo_abs/.claudebox"
+    dir="$top/state/$NAME/$agent"
+    # The checkout's content is not ours to trust: a link here would have us
+    # mount wherever it points, read-write.
+    for part in "$top" "$top/state" "$top/state/$NAME" "$dir"; do
+      [ ! -L "$part" ] || die "PERSIST=1: $part is a symlink; remove it or set PERSIST_DIR in $ENV_FILE."
+    done
+  fi
+  if [ "$DRY_RUN" != 1 ]; then
+    users="$(docker ps --filter "label=claudebox.state=$dir" --format '{{.Names}}' | xargs)"
+    [ -z "$users" ] || die "another container is already using $dir ($users); two containers sharing one would overwrite each other's records. Stop it first."
+    mkdir -p "$dir"
+    # Keeps git quiet without an edit to the repo's own .gitignore.
+    if [ -n "$top" ] && [ ! -e "$top/.gitignore" ] && [ ! -L "$top/.gitignore" ]; then
+      printf '*\n' >"$top/.gitignore"
+    fi
+  fi
+  RUN_FLAGS+=(-v "$dir:/claudebox-state" --label "claudebox.state=$dir" -e STATE_DIR=/claudebox-state)
+}
+
 # Assemble the shared `docker run` flags (mounts + hardening) for run/test.
 build_run_flags() {
   RUN_FLAGS=(--env-file "$ENV_FILE")
@@ -499,6 +560,8 @@ build_run_flags() {
     # that never returned.
     [ -n "$PIDS" ] || PIDS=2048
   fi
+
+  mount_state "${agent:-claude}" "${repo_abs:-}"
 
   if [ "$MOUNT_CLAUDE" = 1 ]; then
     [ -d "$HOME/.claude" ] || die "--mount-claude: '$HOME/.claude' does not exist (log in with 'claude' first, or use a token)."
