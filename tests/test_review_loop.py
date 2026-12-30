@@ -3939,10 +3939,19 @@ class PersistTest(unittest.TestCase):
                 got[agent] = store.call_args.kwargs["keeps_prompt"]
         self.assertEqual(got, {"claude": True, "codex": True, "dsh": False})
 
+    def test_persist_without_a_mount_is_said_out_loud(self):
+        # A plain docker run hands the env file on and mounts nothing.
+        for value, warned in (("1", True), ("0", False), (None, False)):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                store = review_loop.open_state(
+                    {} if value is None else {"PERSIST": value}, "dsh", "m", "/w", {})
+            self.assertFalse(store.survives_restart)
+            self.assertEqual("PERSIST is set but no state directory" in out.getvalue(), warned)
+
     def test_a_state_dir_nobody_mounted_is_a_startup_error(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
             self.container(STATE_DIR=os.path.join(self.tmp, "nowhere"))
-        self.assertIn("claudebox.sh --persist mounts one", err.getvalue())
+        self.assertIn("With PERSIST=1 in the env file, claudebox.sh mounts one", err.getvalue())
 
 
 class SystemPromptTest(unittest.TestCase):

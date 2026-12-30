@@ -609,7 +609,7 @@ if selected "$L"; then
   expect "$L" 0 -- "claude (default), codex, or dsh"
 fi
 
-# --- --persist ------------------------------------------------------------------
+# --- PERSIST -------------------------------------------------------------------
 # for_real LABEL DOCKER_PS_OUTPUT -- launcher args... : not a dry run, against a
 # docker stub that logs its arguments and answers `docker ps` with the text given.
 cat >"$STUBS/docker" <<'STUB'
@@ -628,18 +628,26 @@ for_real() {
   cat "$WORK/docker.log" >>"$WORK/out"
 }
 PREPO="$WORK/persist-repo"; mkdir -p "$PREPO/.git"
-PRUN=(run --repo "$PREPO" --name cb --env-file "$ENVF" --no-restart --no-kindex)
+# env_with NAME LINE... : an env file with those lines, at $WORK/NAME.
+env_with() { local f="$WORK/$1"; shift; printf '%s\n' "$@" >"$f"; }
+env_with env-persist PERSIST=1
+PENV="$WORK/env-persist"
+PRUN=(run --repo "$PREPO" --name cb --env-file "$PENV" --no-restart --no-kindex)
 PSTATE="$(cd "$PREPO" && pwd)/.claudebox/state/cb"
 
 L="persist: off unless asked for"
 if selected "$L"; then
-  launch "$L" 0 -- -- "${PRUN[@]}"
-  expect "$L" 0 -- "!claudebox-state" "!STATE_DIR"
+  launch "$L" 0 -- -- run --repo "$PREPO" --name cb --env-file "$ENVF" --no-kindex
+  cp "$WORK/out" "$WORK/out1"
+  env_with env-off PERSIST=0 PERSIST_DIR=/x
+  launch "$L" 0 -- -- run --repo "$PREPO" --name cb --env-file "$WORK/env-off" --no-kindex
+  cat "$WORK/out1" >>"$WORK/out"
+  expect "$L" 0 -- "!claudebox-state" "!STATE_DIR" "!WARN: PERSIST"
 fi
 
 L="persist: --dry-run shows the mount and creates nothing"
 if selected "$L"; then
-  launch "$L" 0 -- -- "${PRUN[@]}" --persist
+  launch "$L" 0 -- -- "${PRUN[@]}"
   [ ! -e "$PREPO/.claudebox" ] || echo "CREATED IT" >>"$WORK/out"
   expect "$L" 0 -- "-v $PSTATE/claude:/claudebox-state" "-e STATE_DIR=/claudebox-state" \
     "--label claudebox.state=$PSTATE/claude" "!CREATED IT"
@@ -647,17 +655,17 @@ fi
 
 L="persist: each agent has its own directory, from the flag or the env file"
 if selected "$L"; then
-  launch "$L" 0 -- -- "${PRUN[@]}" --persist --agent dsh
+  launch "$L" 0 -- -- "${PRUN[@]}" --agent dsh
   cp "$WORK/out" "$WORK/out1"
-  echo 'AGENT=codex' >"$WORK/env-codex"
-  launch "$L" 0 -- -- run --repo "$PREPO" --name cb --env-file "$WORK/env-codex" --no-kindex --persist
+  env_with env-codex AGENT=codex PERSIST=1
+  launch "$L" 0 -- -- run --repo "$PREPO" --name cb --env-file "$WORK/env-codex" --no-kindex
   cat "$WORK/out1" >>"$WORK/out"
   expect "$L" 0 -- "$PSTATE/dsh:/claudebox-state" "$PSTATE/codex:/claudebox-state"
 fi
 
 L="persist: a real run creates the directory and keeps git quiet about it"
 if selected "$L"; then
-  for_real "$L" "" -- "${PRUN[@]}" --persist
+  for_real "$L" "" -- "${PRUN[@]}"
   [ -d "$PSTATE/claude" ] && echo "MADE IT" >>"$WORK/out"
   echo "IGNORES $(cat "$PREPO/.claudebox/.gitignore")" >>"$WORK/out"
   expect "$L" 0 -- "MADE IT" "IGNORES *" "ps --filter label=claudebox.state=$PSTATE/claude"
@@ -666,14 +674,14 @@ fi
 L="persist: a .gitignore already there is left alone"
 if selected "$L"; then
   mkdir -p "$PREPO/.claudebox"; echo mine >"$PREPO/.claudebox/.gitignore"
-  for_real "$L" "" -- "${PRUN[@]}" --persist
+  for_real "$L" "" -- "${PRUN[@]}"
   echo "IGNORES $(cat "$PREPO/.claudebox/.gitignore")" >>"$WORK/out"
   expect "$L" 0 -- "IGNORES mine"
 fi
 
 L="persist: a directory a running container has is refused"
 if selected "$L"; then
-  for_real "$L" "other-box" -- "${PRUN[@]}" --persist
+  for_real "$L" "other-box" -- "${PRUN[@]}"
   expect "$L" 1 -- "ERROR:" "(other-box)" "!run -d"
 fi
 
@@ -681,27 +689,73 @@ L="persist: a symlink in the checkout is refused"
 if selected "$L"; then
   LREPO="$WORK/link-repo"; mkdir -p "$LREPO/.git" "$WORK/elsewhere"
   ln -s "$WORK/elsewhere" "$LREPO/.claudebox"
-  for_real "$L" "" -- run --repo "$LREPO" --name cb --env-file "$ENVF" --no-kindex --persist
+  for_real "$L" "" -- run --repo "$LREPO" --name cb --env-file "$PENV" --no-kindex
   [ -z "$(ls "$WORK/elsewhere")" ] || echo "WROTE THROUGH IT" >>"$WORK/out"
   expect "$L" 1 -- "is a symlink" "!WROTE THROUGH IT" "!run -d"
 fi
 
-L="persist: --no-repo needs --persist-dir"
+L="persist: --no-repo needs PERSIST_DIR"
 if selected "$L"; then
-  launch "$L" 0 -- -- run --no-repo --name cb --env-file "$ENVF" --persist
-  expect "$L" 1 -- "--persist-dir"
+  launch "$L" 0 -- -- run --no-repo --name cb --env-file "$PENV"
+  expect "$L" 1 -- "set PERSIST_DIR in"
 fi
 
-L="persist: --persist-dir is used as given"
+L="persist: PERSIST_DIR is used as given, quoted or not"
 if selected "$L"; then
-  launch "$L" 0 -- -- run --no-repo --name cb --env-file "$ENVF" --persist-dir "$WORK/my state"
-  expect "$L" 0 -- 'my\ state:/claudebox-state' "-e STATE_DIR=/claudebox-state"
+  env_with env-dir PERSIST=yes "PERSIST_DIR=$WORK/my state"
+  launch "$L" 0 -- -- run --no-repo --name cb --env-file "$WORK/env-dir"
+  cp "$WORK/out" "$WORK/out1"
+  env_with env-dir 'PERSIST="1"' "PERSIST_DIR=\"$WORK/quoted\"  "
+  launch "$L" 0 -- -- run --no-repo --name cb --env-file "$WORK/env-dir"
+  cat "$WORK/out1" >>"$WORK/out"
+  expect "$L" 0 -- 'my\ state:/claudebox-state' "-v $WORK/quoted:/claudebox-state" \
+    "-e STATE_DIR=/claudebox-state"
+fi
+
+L="persist: PERSIST_DIR takes a tilde"
+if selected "$L"; then
+  env_with env-dir PERSIST=1 'PERSIST_DIR=~/box'
+  launch "$L" 0 -- -- run --no-repo --name cb --env-file "$WORK/env-dir"
+  expect "$L" 0 -- "/box:/claudebox-state" "!~/box:/claudebox-state"
+fi
+
+L="persist: a relative PERSIST_DIR is refused"
+if selected "$L"; then
+  env_with env-dir PERSIST=1 PERSIST_DIR=state
+  launch "$L" 0 -- -- run --no-repo --name cb --env-file "$WORK/env-dir"
+  expect "$L" 1 -- "must be an absolute path"
+fi
+
+L="persist: PERSIST_DIR alone turns nothing on, and says so"
+if selected "$L"; then
+  env_with env-dir PERSIST_DIR=/x
+  launch "$L" 0 -- -- run --no-repo --name cb --env-file "$WORK/env-dir"
+  expect "$L" 0 -- "WARN: PERSIST_DIR is set" "!claudebox-state"
+fi
+
+L="persist: a value that is neither on nor off is refused"
+if selected "$L"; then
+  env_with env-odd PERSIST=maybe
+  launch "$L" 0 -- -- run --repo "$PREPO" --name cb --env-file "$WORK/env-odd" --no-kindex
+  expect "$L" 1 -- "must be 1 or 0 (got 'maybe')"
+fi
+
+L="persist: there is no flag for it"
+if selected "$L"; then
+  launch "$L" 0 -- -- "${PRUN[@]}" --persist
+  expect "$L" 1 -- "!claudebox-state"
+fi
+
+L="persist: the launcher's own environment does not count"
+if selected "$L"; then
+  launch "$L" 0 -- PERSIST=1 PERSIST_DIR=/x -- run --repo "$PREPO" --name cb --env-file "$ENVF" --no-kindex
+  expect "$L" 0 -- "!claudebox-state" "!WARN: PERSIST"
 fi
 
 L="persist: test works out the name its directory needs"
 if selected "$L"; then
-  echo 'GITHUB_REPOSITORY=o/r' >"$WORK/env-named"
-  launch "$L" 0 -- -- test --repo "$PREPO" --env-file "$WORK/env-named" --no-kindex --persist
+  env_with env-named GITHUB_REPOSITORY=o/r PERSIST=1
+  launch "$L" 0 -- -- test --repo "$PREPO" --env-file "$WORK/env-named" --no-kindex
   expect "$L" 0 -- "/state/claudebox--o--r/claude:/claudebox-state"
 fi
 

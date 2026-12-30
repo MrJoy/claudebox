@@ -15,8 +15,13 @@ minutes of model time a pass where a resumed one cost 0.6.
 
 ## Goal
 
-With `--persist`, a recreated container carries on as if it had not stopped.
-Without it, nothing changes.
+With `PERSIST=1` in the env file, a recreated container carries on as if it had not
+stopped. Without it, nothing changes.
+
+The env file is the only switch, by the owner's ruling (2026-12-30). An earlier
+draft had launcher flags. A flag forgotten once would start a container with no
+memory beside a directory that looks current. `PERSIST_DIR` alone turns nothing on
+and is a WARN, and a value that is neither on nor off is an error.
 
 ## What is kept
 
@@ -102,7 +107,8 @@ open PR. When a persona's text changed, Claude Code and Codex sessions still
 carry the old text and can't take a new one, so those pairs lose their session
 the same way. dsh takes the current text on a resume and keeps it.
 
-**PLAN_MAX_ROUNDS.** The rounds are kept, so a restart no longer lifts the cap.
+**PLAN_MAX_ROUNDS.** The rounds are kept, so a restart no longer lifts the cap
+(owner's ruling, 2026-12-30).
 Raise it, or delete the directory.
 
 **Two containers.** The launcher refuses when a running container carries the

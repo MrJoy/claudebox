@@ -926,11 +926,17 @@ def open_state(
     """The store STATE_DIR asks for, or the in-memory one."""
     directory = env.get("STATE_DIR", "").strip()
     if not directory:
+        if gh.pr_truthy(env.get("PERSIST")):
+            # The launcher turns PERSIST into the mount. A plain docker run
+            # passes the env file along and mounts nothing.
+            log("WARN: PERSIST is set but no state directory is mounted; nothing will "
+                "survive this container. Start it with claudebox.sh, or mount a directory "
+                "and set STATE_DIR.")
         return MemoryStateStore()
     if not os.path.isdir(directory):
         raise ConfigError(
             f"STATE_DIR is {directory}, which is not a directory in the container. "
-            "claudebox.sh --persist mounts one and sets it.")
+            "With PERSIST=1 in the env file, claudebox.sh mounts one and sets it.")
     try:
         # A CLI that can't read an older release's sessions would fail every
         # pass, so its version is part of what has to match.
@@ -1277,7 +1283,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             # Out of the cycle altogether, like a settling PR. Left in, a PR
             # with no session would run.
             snapshots = [s for s in snapshots if s.number not in deferred]
-
 
         groups = supervisor.build_groups([(s.number, s.mode) for s in snapshots])
         skipped = [

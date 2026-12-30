@@ -1,6 +1,7 @@
 """The state that survives a container, when an operator asks for it.
 
-STATE_DIR names a directory mounted for the purpose (claudebox.sh --persist).
+STATE_DIR names a directory mounted for the purpose. claudebox.sh mounts one and
+sets it when the env file says PERSIST=1.
 FileStateStore keeps the decision core's records there, and SessionFiles a copy
 of each session's own file. The two only work together: a fingerprint without
 the session behind it would tell a session that has never read a PR that it had.
