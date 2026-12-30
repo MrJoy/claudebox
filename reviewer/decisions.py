@@ -432,6 +432,7 @@ class Decider:
         # recording it would claim knowledge we do not have.
         if signal is not None:
             state.reviewed[pair] = signal
+            state.reviewed_at[pair] = self.clock()
         if result.session_id:
             state.sessions[pair] = result.session_id
             state.session_used[pair] = self.clock()

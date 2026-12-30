@@ -277,9 +277,9 @@ A new container normally starts new review sessions, and a new session takes sev
 ./claudebox.sh run --repo /path/to/your/repo --persist
 ```
 
-It keeps the review sessions, their round counts, what each persona last reviewed, what a usage limit left owing, and the `PR_NEW` cutoff. It works with all three agents, through `docker stop`, a rebuild or a crash. A review that was running when the container died is done again from the start, and may repeat a comment it had already posted.
+It keeps the review sessions, their round counts, what each persona last reviewed, what a usage limit left owing, and the `PR_NEW` cutoff. It works with all three agents, through `docker stop`, a rebuild or a crash. A review that was running when the container died is done again from the start, and may repeat a comment it had already posted. With `--mount-claude` or `--export-sessions`, the unfinished session file is kept beside the restored one as `<file>.interrupted`.
 
-The directory is `<repo>/.claudebox/state/<container name>/<agent>`. The launcher puts a `.gitignore` in `.claudebox` so git never sees it. `--persist-dir DIR` picks another place, which `--no-repo` needs. It has to be an empty directory or one claudebox has used before: a review pass can read and change everything in it, so claudebox won't start on one that holds other files. Two containers can't share one directory, and the second refuses to start. To start over, stop the container and delete the directory.
+The directory is `<repo>/.claudebox/state/<container name>/<agent>`. The launcher puts a `.gitignore` in `.claudebox` so git never sees it. `--persist-dir DIR` picks another place, which `--no-repo` needs. It has to be a directory only claudebox uses: a review pass can read and change everything in it, so claudebox won't start on one that holds other files. Two containers can't share one directory, and the second refuses to start. To start over, stop the container and delete the directory.
 
 Some changes start clean, and the log says so: another model, another agent version after a rebuild, or adding or dropping `--export-sessions`. The old records are kept as `claudebox-state.json.rejected`. A few things behave differently from a container without it:
 

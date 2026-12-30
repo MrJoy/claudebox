@@ -81,6 +81,7 @@ class Case(unittest.TestCase):
         store.passes_done[pair] = rounds
         store.rounds[pair] = rounds
         store.reviewed[pair] = sig(head)
+        store.reviewed_at[pair] = self.now
         store.seen.add(pair.pr)
         store.checkpoint([pair])
 
@@ -107,7 +108,7 @@ class SurvivesTest(Case):
         a.cut_group = (12, "code")
         a.checkpoint()
         b = self.container()
-        for name in ("sessions", "session_used", "passes_done", "rounds", "reviewed", "recalled",
+        for name in ("sessions", "session_used", "passes_done", "rounds", "reviewed", "reviewed_at", "recalled",
                      "held", "seen", "owed", "cut_group"):
             self.assertEqual(getattr(b, name), getattr(a, name), name)
         # Equality skips the comment fields.
@@ -251,6 +252,19 @@ class LostTest(Case):
         os.unlink(self.path("claudebox-sessions", "--w--", "S1", "session.v4.jsonl.zstd"))
         self.assertEqual(self.container().owed, {SG})
 
+    def test_a_rotated_or_limited_session_does_not_hide_who_finished_last(self):
+        # Both clear session_used. The newest review is still the newest.
+        a = self.container(prompts={("code", "red_team"): "rt", ("code", "sage"): "sg"})
+        self.reviewed(a, SG, "S2")
+        self.now += 60
+        self.reviewed(a, RT, "S1", head=NEXT)
+        a.sessions.pop(RT)
+        a.session_used.pop(RT)
+        a.checkpoint()
+        b = self.container(prompts={("code", "red_team"): "rt", ("code", "sage"): "sg",
+                                    ("code", "added"): "a"})
+        self.assertEqual(b.owed, {SG})
+
     def test_an_added_persona_puts_every_pr_back_at_first_sight(self):
         a = self.container(prompts={("code", "sage"): "sg"})
         self.reviewed(a, SG, "S2")
@@ -294,8 +308,9 @@ class RefusedTest(Case):
 
     def test_a_link_to_a_good_file(self):
         self.start()
-        os.rename(self.path("claudebox-state.json"), self.path("elsewhere"))
-        os.symlink(self.path("elsewhere"), self.path("claudebox-state.json"))
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        os.rename(self.path("claudebox-state.json"), elsewhere)
+        os.symlink(elsewhere, self.path("claudebox-state.json"))
         self.assertClean("symbolic link")
 
     def test_a_fifo_does_not_hang_it(self):
@@ -414,12 +429,6 @@ class HostileTest(Case):
         self.assertIn("could not save the state", out.getvalue())
         self.assertUntouched()
 
-    def test_a_linked_lock_is_refused(self):
-        os.symlink(os.path.join(self.outside, "keep"), self.path("claudebox.lock"))
-        self.container(ok=False)
-        self.assertIn("nothing will survive a restart", self.log)
-        self.assertUntouched()
-
 
 class DirectoryTest(Case):
     def test_a_directory_with_somebody_elses_files_is_refused_untouched(self):
@@ -428,21 +437,48 @@ class DirectoryTest(Case):
         os.makedirs(os.path.dirname(theirs))
         with open(theirs, "w") as fh:
             fh.write("precious")
-        with self.assertRaisesRegex(ConfigError, "already holds other files .sessions."):
+        with self.assertRaisesRegex(ConfigError, "holds other files .sessions."):
             self.container()
         self.assertTrue(os.path.exists(theirs))
         self.assertEqual(os.listdir(self.dir), ["sessions"])
 
-    def test_the_stores_own_names_are_nobody_elses(self):
-        # It empties one of these, so a file that turns up beside them later has
-        # to be safe as well.
+    def test_a_used_directory_is_refused_once_others_move_in(self):
         self.container()
-        os.mkdir(self.path("sessions"))
-        with open(self.path("sessions", "mine"), "w") as fh:
+        with open(self.path("notes.txt"), "w") as fh:
             fh.write("precious")
+        with self.assertRaisesRegex(ConfigError, "holds other files .notes.txt."):
+            self.container()
+        self.assertTrue(os.path.exists(self.path("notes.txt")))
+
+    def test_everything_the_store_leaves_behind_is_its_own(self):
+        a = self.container()
+        self.reviewed(a, RT, "S1")
+        self.rewrite(lambda d: d.update(version=99))
+        self.container()  # sets the refused file aside
+        open(self.path("claudebox-state.json.tmp"), "w").close()  # a kill mid-write
+        self.assertEqual(len(os.listdir(self.dir)), 4)
+        self.container()
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads anything")
+    def test_a_directory_it_cannot_list_is_not_taken_for_empty(self):
+        with open(self.path("theirs"), "w") as fh:
+            fh.write("precious")
+        os.chmod(self.dir, 0o300)
+        self.addCleanup(os.chmod, self.dir, 0o700)
+        self.container(ok=False)
+        os.chmod(self.dir, 0o700)
+        self.assertEqual(os.listdir(self.dir), ["theirs"])
+
+    def test_the_lock_is_on_the_directory_itself(self):
+        # A pass can replace any file in there, and with it a lock on one.
         store = self.container()
-        store.checkpoint()
-        self.assertEqual(os.listdir(self.path("sessions")), ["mine"])
+        self.assertTrue(os.path.samestat(os.fstat(store._lock_fd), os.stat(self.dir)))
+
+    def test_a_store_that_gives_up_lets_go_of_the_directory(self):
+        with mock.patch.object(state_file.os, "mkdir", side_effect=OSError(30, "read-only")):
+            store = self.container(ok=False)
+        self.assertIsNone(store._lock_fd)
+        self.container()
 
     def test_finder_and_git_droppings_are_no_reason_to_refuse(self):
         for name in (".DS_Store", ".gitignore"):
@@ -576,15 +612,39 @@ class AgentFilesTest(Case):
                    (("2026", "12", "30", "rollout-2026-12-30T00-03-24-other.jsonl"),
                     ("2026", "12", "30", "AGENTS.md")))
 
-    def test_a_file_the_agent_already_has_is_left_alone(self):
-        # --export-sessions and --mount-claude bring the operator's own folder.
+    def test_a_half_finished_session_is_rolled_back_and_set_aside(self):
+        # Claude Code's folder survives a docker restart, and --export-sessions
+        # and --mount-claude bring one from the host.
         a = self.container()
         self.reviewed(a, RT, "S1")
-        other = os.path.join(self.tmp, "mounted")
-        self.write_session("S1", "the operator's", root=other)
-        files = SessionFiles("dsh", other, self.path("claudebox-sessions"))
+        home = self.root
+        self.write_session("S1", "turn 1, half of turn 2", root=home)
+        files = SessionFiles("dsh", home, self.path("claudebox-sessions"))
         self.assertTrue(files.restore("S1"))
-        self.assertEqual(self.read_session("S1", root=other), "the operator's")
+        self.assertEqual(self.read_session("S1", root=home), "turn 1")
+        aside = os.path.join(home, "--w--", "S1", "session.v4.jsonl.zstd.interrupted")
+        with open(aside) as fh:
+            self.assertEqual(fh.read(), "turn 1, half of turn 2")
+        # The same file is no reason to touch anything.
+        os.unlink(aside)
+        self.assertTrue(files.restore("S1"))
+        self.assertFalse(os.path.exists(aside))
+
+    def test_a_home_that_cannot_be_written_costs_no_saved_state(self):
+        a = self.container()
+        self.reviewed(a, RT, "S1")
+        good = self.saved()
+        real = state_file._make_dirs
+
+        def full(base, parts):
+            if base != self.path("claudebox-sessions"):
+                raise OSError(28, "No space left on device")
+            return real(base, parts)
+        with mock.patch.object(state_file, "_make_dirs", full):
+            self.container(ok=False)
+        self.assertIn("nothing will survive a restart", self.log)
+        self.assertEqual(self.saved(), good)
+        self.assertEqual(self.container().sessions, {RT: "S1"})
 
     def test_the_roots(self):
         env = {"HOME": "/h", "DSH_HOME": "/d", "CODEX_HOME": "/c"}

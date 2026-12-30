@@ -3506,6 +3506,17 @@ class RoundsTest(unittest.TestCase):
         self.cycle(s)
         self.assertEqual(s.round_for(self.RT), 3)
 
+    def test_only_a_finished_review_is_timed(self):
+        clock = iter([100.0, 100.0, 200.0, 200.0])
+        s = supervisor([ok("S1"), limited("S1")], personas={"code": ["red_team"]},
+                       clock=lambda: next(clock))
+        sig = signals.Signal("a" * 40, "code", "")
+        with contextlib.redirect_stdout(io.StringIO()):
+            s.run_cycle(s.build_groups([(12, "code")]), {12: sig})
+            at = dict(s.state.reviewed_at)
+            s.run_cycle(s.build_groups([(12, "code")]), {12: signals.Signal("b" * 40, "code", "")})
+        self.assertEqual((at, s.state.reviewed_at), ({self.RT: 100.0}, at))
+
     def test_failure_does_not_advance_the_round(self):
         s = supervisor([ok("S1"), failed()], personas={"code": ["red_team"]})
         self.cycle(s)
@@ -3864,6 +3875,14 @@ class PersistTest(unittest.TestCase):
         self.container(head="b" * 40, limit=("sage",), killed=True)
         again, _, _ = self.container(head="b" * 40)
         self.assertEqual(again, [("sage", "S1-sage", "round 2")])
+
+    def test_a_limit_on_a_head_it_had_reviewed_still_leaves_a_debt(self):
+        # The fingerprint matches and there is a session, so only the saved debt
+        # tells the next container that the pass never finished.
+        self.container(MAX_PASSES_PER_SESSION="1")
+        self.container(MAX_PASSES_PER_SESSION="1", limit=("sage",), killed=True)
+        again, _, _ = self.container()
+        self.assertIn(("sage", "S2-sage", "round 2"), again)
 
     def test_without_it_every_container_starts_over(self):
         self.container(persist=False)

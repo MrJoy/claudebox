@@ -36,9 +36,9 @@ VERSION = 1
 # SESSIONS_NAME, and ~/.codex and ~/.dsh both have a folder called "sessions".
 STATE_NAME = "claudebox-state.json"
 REJECTED_NAME = "claudebox-state.json.rejected"
-LOCK_NAME = "claudebox.lock"
 SESSIONS_NAME = "claudebox-sessions"
-# What may sit in a directory that is not ours yet.
+_OURS = {STATE_NAME, STATE_NAME + ".tmp", REJECTED_NAME, SESSIONS_NAME}
+# What turns up in a directory without anybody meaning it to.
 _IGNORED = {".DS_Store", ".gitignore"}
 
 MAX_STATE_BYTES = 16 * 1024 * 1024
@@ -199,23 +199,32 @@ class SessionFiles:
         return bool(paths)
 
     def restore(self, sid: str) -> bool:
-        """Put a session back where its agent looks. False when it is gone.
+        """Put a session back where its agent looks. False when there is no
+        usable copy. Raises OSError when the agent's side can't be written.
 
-        A file already there is left alone: with --export-sessions or
-        --mount-claude it is the operator's copy.
+        The agent may have a file for it already: Claude Code's folder is not
+        wiped at startup, and --export-sessions or --mount-claude bring the
+        operator's. After a kill that file ends in half a turn, so the kept copy
+        goes in its place. The other is set aside rather than lost, since on a
+        mounted folder it could hold something of the operator's.
         """
-        if self._find(self.root, sid):
-            return True
         paths = self._find(self.store, sid)
         try:
-            for parts in paths:
-                data = _read(os.path.join(self.store, *parts), MAX_SESSION_BYTES)
-                os.makedirs(self.root, mode=0o700, exist_ok=True)
-                folder = _make_dirs(self.root, parts[:-1])
-                _write(os.path.join(folder, parts[-1]), data)
+            contents = [_read(os.path.join(self.store, *p), MAX_SESSION_BYTES) for p in paths]
         except OSError as exc:
-            log(f"WARN: could not bring session {sid} back: {exc}")
+            log(f"WARN: could not read the kept copy of session {sid}: {exc}")
             return False
+        for parts, data in zip(paths, contents):
+            os.makedirs(self.root, mode=0o700, exist_ok=True)
+            path = os.path.join(_make_dirs(self.root, parts[:-1]), parts[-1])
+            if os.path.lexists(path):
+                try:
+                    if _read(path, MAX_SESSION_BYTES) == data:
+                        continue
+                except OSError:
+                    pass  # whatever it is, it is not the kept copy
+                os.replace(path, path + ".interrupted")
+            _write(path, data)
         return bool(paths)
 
     def prune(self, keep: Set[str]) -> None:
@@ -298,7 +307,7 @@ def _pair_in(pr: Any, mode: Any, persona: Any) -> Pair:
 
 _TOP = ("version", "identity", "personas", "started_at", "pairs", "prs", "owed", "cut_group")
 _PAIR = ("pr", "mode", "persona", "session", "session_used", "passes", "rounds", "reviewed",
-         "recalled")
+         "reviewed_at", "recalled")
 _PR = ("pr", "seen", "held", "last")
 
 
@@ -360,24 +369,23 @@ class FileStateStore(MemoryStateStore):
         them.
         """
         try:
-            here = set(os.listdir(self.directory)) - _IGNORED
-        except OSError:
-            here = set()  # the lock below says why
-        if here and not here & {LOCK_NAME, STATE_NAME, SESSIONS_NAME}:
-            raise ConfigError(
-                f"the state directory {self.directory} already holds other files "
-                f"({', '.join(sorted(here)[:3])}). A review pass can read and change "
-                "everything in it, so give claudebox an empty directory of its own.")
-        try:
+            others = set(os.listdir(self.directory)) - _OURS - _IGNORED
+            if others:
+                raise ConfigError(
+                    f"the state directory {self.directory} holds other files "
+                    f"({', '.join(sorted(others)[:3])}). A review pass can read and change "
+                    "everything in it, so give claudebox a directory of its own.")
+            # The directory and not a file in it, which a pass could replace.
             self._lock_fd = os.open(
-                self._path(LOCK_NAME),
-                os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+                self.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
             fcntl.flock(self._lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            self._unlock()
             raise ConfigError(
                 f"another container is using the state directory {self.directory}. Stop it "
                 "first, or give this one a directory of its own.")
         except OSError as exc:
+            self._unlock()
             log(f"WARN: cannot use the state directory ({exc}); nothing will survive a restart.")
             return False
         try:
@@ -393,11 +401,18 @@ class FileStateStore(MemoryStateStore):
                     f"kept as {REJECTED_NAME}.")
                 os.replace(self._path(STATE_NAME), self._path(REJECTED_NAME))
         except OSError as exc:
+            # What is saved stays as it is, for a container that can use it.
             self._clear()
+            self._unlock()
             log(f"WARN: cannot use the state directory ({exc}); nothing will survive a restart.")
             return False
         self.checkpoint()
         return True
+
+    def _unlock(self) -> None:
+        if self._lock_fd is not None:
+            os.close(self._lock_fd)
+            self._lock_fd = None
 
     def _clear(self) -> None:
         super().__init__()
@@ -443,6 +458,8 @@ class FileStateStore(MemoryStateStore):
             reviewed = _signal_in(row["reviewed"], "a fingerprint")
             if reviewed is not None:
                 self.reviewed[pair] = reviewed
+            if row["reviewed_at"] is not None:
+                self.reviewed_at[pair] = _time(row["reviewed_at"], "a review's time")
             if row["recalled"] is not None:
                 self.recalled[pair] = _text(row["recalled"], _COMMIT, "a recalled commit")
         for row in _list(data["prs"], "its PRs"):
@@ -513,7 +530,7 @@ class FileStateStore(MemoryStateStore):
         """
         newest: Dict[Tuple[int, str], Tuple[float, Pair]] = {}
         for pair in self.reviewed:
-            at = (self.session_used.get(pair, 0.0), pair)
+            at = (self.reviewed_at.get(pair, 0.0), pair)
             key = (pair.pr, pair.mode)
             newest[key] = max(at, newest.get(key, at))
         out: Dict[int, Set[Pair]] = {}
@@ -527,11 +544,12 @@ class FileStateStore(MemoryStateStore):
 
     def _pairs(self) -> Set[Pair]:
         return (set(self.sessions) | set(self.session_used) | set(self.passes_done)
-                | set(self.rounds) | set(self.reviewed) | set(self.recalled))
+                | set(self.rounds) | set(self.reviewed) | set(self.reviewed_at)
+                | set(self.recalled))
 
     def _drop(self, pair: Pair) -> None:
         for records in (self.sessions, self.session_used, self.passes_done, self.rounds,
-                        self.reviewed, self.recalled):
+                        self.reviewed, self.reviewed_at, self.recalled):
             records.pop(pair, None)
 
     def _unsee(self, number: int) -> None:
@@ -565,7 +583,8 @@ class FileStateStore(MemoryStateStore):
             {"pr": p.pr, "mode": p.mode, "persona": p.persona,
              "session": self._session_out(p), "session_used": self.session_used.get(p),
              "passes": self.passes_done.get(p, 0), "rounds": self.rounds.get(p, 0),
-             "reviewed": _signal_out(self.reviewed.get(p)), "recalled": self.recalled.get(p)}
+             "reviewed": _signal_out(self.reviewed.get(p)),
+             "reviewed_at": self.reviewed_at.get(p), "recalled": self.recalled.get(p)}
             for p in sorted(self._pairs())]
         numbers = self.seen | set(self.held) | set(self._last)
         now = float(int(self.clock() // 3600) * 3600)

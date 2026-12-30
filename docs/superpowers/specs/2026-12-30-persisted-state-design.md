@@ -25,15 +25,15 @@ One directory per container name and agent, mounted read-write at
 
     claudebox-state.json           the StateStore's records
     claudebox-sessions/...         a copy of each referenced session's own file
-    claudebox.lock                 an flock held for the supervisor's life
     claudebox-state.json.rejected  the last file that was refused, for a look
 
 The names are claudebox's own because the store deletes what it doesn't know
 under `claudebox-sessions`, and `~/.codex` has a `sessions` too. A directory that
-already holds other files is a startup error, before any pass can touch them.
+holds anything else is a startup error, on every start and before a pass can touch
+it. One that can't be listed counts as unusable, not as empty.
 
 The records are kept together: sessions, session_used, passes_done, rounds,
-reviewed, recalled, held, seen, owed, cut_group, plus the moment `PR_NEW` counts from.
+reviewed, reviewed_at, recalled, held, seen, owed, cut_group, plus the moment `PR_NEW` counts from.
 `Tracker` and `failed_lookups` stay in memory. The first cycle looks every PR up
 again.
 
@@ -44,6 +44,13 @@ Mounting the agent's own folder instead would let a pass leave anything in it
 for the next container, put a killed pass's half-written turn in the way, and
 carry dsh's `session.lock` along. With copies a killed container falls back to
 the last finished pass.
+
+The agent can already have a file for the session. dsh's and Codex's folders are
+wiped at startup and Claude Code's is not, so a `docker restart` finds the killed
+pass's half turn there, and so does a folder mounted by `--export-sessions` or
+`--mount-claude`. The kept copy replaces it. The other is renamed to
+`<file>.interrupted`, since on a mounted folder it may hold something of the
+operator's.
 
 Measured with the image's CLIs against a local fake API: a new container resumes
 from this one file alone.
@@ -99,7 +106,8 @@ the same way. dsh takes the current text on a resume and keeps it.
 Raise it, or delete the directory.
 
 **Two containers.** The launcher refuses when a running container carries the
-same directory's label. Inside, the supervisor takes an `flock` and refuses to
+same directory's label. Inside, the supervisor takes an `flock` on the directory
+itself, which a pass can't replace the way it could a file in it, and refuses to
 start without it. The kernel drops the lock with the process, so a killed
 container leaves nothing stuck.
 

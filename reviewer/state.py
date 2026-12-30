@@ -74,6 +74,14 @@ class StateStore(ABC):
 
     @property
     @abstractmethod
+    def reviewed_at(self) -> MutableMapping[Pair, float]:
+        """When each pair last finished a review, in epoch seconds.
+
+        Apart from session_used, which a limit and a rotation both clear.
+        """
+
+    @property
+    @abstractmethod
     def recalled(self) -> MutableMapping[Pair, str]:
         """The commit an earlier process finished a round at, read off GitHub.
 
@@ -148,6 +156,7 @@ class MemoryStateStore(StateStore):
         self._passes_done: Dict[Pair, int] = {}
         self._rounds: Dict[Pair, int] = {}
         self._reviewed: Dict[Pair, signals_mod.Signal] = {}
+        self._reviewed_at: Dict[Pair, float] = {}
         self._recalled: Dict[Pair, str] = {}
         self._held: Dict[int, signals_mod.Signal] = {}
         self._seen: Set[int] = set()
@@ -174,6 +183,10 @@ class MemoryStateStore(StateStore):
     @property
     def reviewed(self) -> Dict[Pair, "signals_mod.Signal"]:
         return self._reviewed
+
+    @property
+    def reviewed_at(self) -> Dict[Pair, float]:
+        return self._reviewed_at
 
     @property
     def recalled(self) -> Dict[Pair, str]:

@@ -565,7 +565,10 @@ default.
   just ended and then writes `claudebox-state.json`, each through a rename. At startup only
   the sessions a pair refers to are copied back. So a killed pass is undone to the
   last finished one, dsh's `session.lock` stays behind, and nothing else a pass
-  left in the agent's folder reaches the next container. One file is enough for
+  left in the agent's folder reaches the next container. The agent may still have
+  its own file: Claude Code's folder isn't wiped at startup and may be a host
+  mount. After a kill that file ends in half a turn, so `restore` puts the kept copy
+  in its place and sets the other aside as `.interrupted`. One file is enough for
   each agent to resume (measured with all three CLIs against a fake API).
 - **A success is recorded when its pass ends,** through `run_group`'s `on_done`,
   and not at the group's barrier. `docker stop` kills the supervisor at once, and
@@ -587,12 +590,18 @@ default.
   goes back to first sight, `FileStateStore._behind` owes every persona whose
   fingerprint is behind that of the sibling that finished last. The restart hold
   would otherwise go by that sibling's comments and keep them waiting for a push.
+  Who finished last comes from `reviewed_at`. `session_used` can't say: a limit
+  and a rotation both clear it.
 - **One container per directory.** The launcher looks for the
   `claudebox.state` label on running containers, and the supervisor holds an
-  `flock`, which the kernel drops when it dies.
+  `flock`, which the kernel drops when it dies. The lock is on the directory
+  itself, because a pass could replace a lock file in it (measured across two
+  containers on Docker Desktop for Mac).
 - **A write that fails is a WARN.** The run carries on in memory, and the last good
-  state stays on disk. A directory that can't be used at startup is one too. One
-  that isn't there is a startup error.
+  state stays on disk, also when it is the agent's folder that can't be written. A
+  directory that can't be used at startup is one too, and its lock is let go. One
+  that isn't there, or that holds files claudebox didn't put there, is a startup
+  error.
 
 What a prompt-injected pass can do with it: rewrite a session's history or mark a
 PR as reviewed, for the next container too, and fill the host's disk. Within one
