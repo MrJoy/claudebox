@@ -13,7 +13,7 @@ outlives a cycle lives on Supervisor.
 import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from typing import Callable, Dict, Iterable, List, Mapping, Optional, Tuple
+from typing import Callable, Dict, Iterable, Mapping, Optional, Tuple
 
 # Comments claudebox posts carry this, because personas/*/_shared.md tells every
 # persona to sign its findings with it. Author login is deliberately NOT
@@ -28,7 +28,7 @@ _OFF = ("0", "false", "no", "off")
 # so the change gate reads it as claudebox's own like any persona's finding.
 SUPERVISOR_SIGNATURE = "-claudebox (Supervisor)"
 
-_NO_FINDINGS_RE = re.compile(r"No (?:new )?findings at ([0-9a-f]{7,40})\.")
+_NO_FINDINGS_RE = re.compile(r"No (?:new )?findings at ([0-9a-f]{7,40})(?: \(plan\))?\.")
 
 
 @dataclass(frozen=True)
@@ -54,8 +54,8 @@ class Signal:
     # When claudebox's last word on own_head began (see covered_head). A human
     # comment after it may have had no answer.
     own_head_since: str = field(default="", compare=False)
-    # The newest commit a whole round of claudebox's is known to have covered
-    # (see finished_head), or "".
+    # The newest commit a whole code round is known to have covered (see
+    # finished_head), or "".
     own_finished: str = field(default="", compare=False)
     # The branch the PR merged into when this was taken. Outside equality because
     # editing the base branch alone does not buy a review.
@@ -147,45 +147,51 @@ def covered_head(
     return commit, min([first] + loose)
 
 
-def finished_head(
-    entries: Iterable[Tuple[Optional[str], Optional[str], Optional[str]]],
-) -> str:
-    """The newest commit a whole round of claudebox's is known to have covered.
+def finished_head(entries: Iterable[Tuple[Optional[str], Optional[str]]]) -> str:
+    """The newest commit a whole code round is known to have covered, or "".
 
-    Entries are covered_head's. covered_head's commit is not enough here: a
-    round a restart cut short leaves findings on it too, and a persona that had
-    not run yet must still get its full review. Two things show a round finished.
-    The supervisor's own comment goes up only after one, and a round on a later
-    commit starts only after the one before it. So it is the newest commit
-    unless only personas have spoken on it, and then the one before that.
-
-    Commits are ordered by the first comment to name each. A reply in an old
-    thread names the thread's commit again, long after.
+    Entries are (timestamp, body). Only the supervisor's own comment shows that:
+    it goes up after a round in which every persona finished. A persona's
+    comment does not, because a restart or a usage limit can cut a round short
+    after some of them have posted, and one that never got its turn must still
+    read the whole change. A round that ended in findings leaves no proof, so
+    the answer can be an older commit than the last one reviewed.
     """
-    entries = list(entries)
-    commits: List[str] = []
-    for _stamp, sha in sorted(
-        (stamp, sha) for stamp, body, sha in entries
-        if isinstance(stamp, str) and stamp and isinstance(sha, str) and sha and is_own(body)
-    ):
-        if not any(sha.startswith(c) or c.startswith(sha) for c in commits):
-            commits.append(sha)
-    if commits and not supervisor_spoke(((s, b) for s, b, _sha in entries), commits[-1]):
-        commits.pop()
-    return commits[-1] if commits else ""
+    best = ("", "")
+    for stamp, body in entries:
+        head = no_findings_head(body)
+        if (isinstance(stamp, str) and stamp and head
+                and _text(body) in _supervisor_texts(head, "code")):
+            best = max(best, (stamp, head))
+    return best[1]
 
 
-def no_findings_body(head_oid: str) -> str:
+def _at(head_oid: str, mode: str) -> str:
+    # A plan round says so. A label can turn the PR into a code review later,
+    # and the plan personas have not reviewed it as one (finished_head).
+    return head_oid[:7] + (" (plan)" if mode == "plan" else "")
+
+
+def no_findings_body(head_oid: str, mode: str = "code") -> str:
     """The comment the supervisor posts when a round comes up clean."""
-    return f"No findings at {head_oid[:7]}.\n\n{SUPERVISOR_SIGNATURE}"
+    return f"No findings at {_at(head_oid, mode)}.\n\n{SUPERVISOR_SIGNATURE}"
 
 
-def no_new_findings_body(head_oid: str) -> str:
+def no_new_findings_body(head_oid: str, mode: str = "code") -> str:
     """The comment for a round that answered somebody and found nothing more.
 
     It doesn't say the PR is clean: a reply may stand by its finding.
     """
-    return f"No new findings at {head_oid[:7]}.\n\n{SUPERVISOR_SIGNATURE}"
+    return f"No new findings at {_at(head_oid, mode)}.\n\n{SUPERVISOR_SIGNATURE}"
+
+
+def _supervisor_texts(head_oid: str, *modes: str) -> Tuple[str, ...]:
+    return tuple(body(head_oid, mode) for mode in modes
+                 for body in (no_findings_body, no_new_findings_body))
+
+
+def _text(body: Optional[str]) -> str:
+    return (body or "").replace("\r\n", "\n").strip()
 
 
 def supervisor_spoke(
@@ -197,10 +203,9 @@ def supervisor_spoke(
     any signed comment that says the words: a persona writing them speaks for
     itself, not for the round.
     """
-    texts = (no_findings_body(head_oid), no_new_findings_body(head_oid))
+    texts = _supervisor_texts(head_oid, "code", "plan")
     return max((stamp for stamp, body in entries
-                if isinstance(stamp, str) and stamp
-                and (body or "").replace("\r\n", "\n").strip() in texts), default="")
+                if isinstance(stamp, str) and stamp and _text(body) in texts), default="")
 
 
 def no_findings_head(body: Optional[str]) -> str:
