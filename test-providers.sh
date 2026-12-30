@@ -49,7 +49,17 @@ stop_run() {
   kill -9 -- "-$RUN_PID" 2>/dev/null
   RUN_PID=""
 }
-trap 'stop_run; rm -rf "$WORK"' EXIT
+# The nested suite the interrupt case starts, if it is running. SIGTERM lets its
+# own trap end its run, which is in a process group this script can't see. Bash
+# starts it with SIGINT ignored, so Ctrl-C alone would leave it going.
+PROBE_PID=""
+stop_probe() {
+  [ -n "$PROBE_PID" ] || return 0
+  kill -TERM "$PROBE_PID" 2>/dev/null
+  wait "$PROBE_PID" 2>/dev/null
+  PROBE_PID=""
+}
+trap 'stop_probe; stop_run; rm -rf "$WORK"' EXIT
 BIN="$WORK/bin"; mkdir -p "$BIN"
 
 # gh answers PR label queries (mode routing reads them) and otherwise only needs
@@ -965,15 +975,15 @@ fi
 # out first. Its three are the translator, the normalizer and claude.
 label="cleanup: stopping the suite ends the run in progress"
 if selected "$label"; then
-  mkdir -p "$WORK/probe"; OUT="$WORK/probe.out"
+  OUT="$WORK/probe.out"
   INTERRUPT_PROBE="$WORK/probe" "$BASH" "${BASH_SOURCE[0]}" >"$OUT" 2>&1 &
-  probe=$!; tries=0
-  while [ "$tries" -lt 300 ] && kill -0 "$probe" 2>/dev/null; do
+  PROBE_PID=$!; tries=0
+  while [ "$tries" -lt 300 ] && kill -0 "$PROBE_PID" 2>/dev/null; do
     cat "$WORK/probe/home/helper-pids" >"$WORK/probe-pids" 2>/dev/null
     [ "$(wc -l <"$WORK/probe-pids")" -ge 3 ] && break
     tries=$((tries + 1)); sleep 0.1
   done
-  kill -TERM "$probe" 2>/dev/null; wait "$probe" 2>/dev/null
+  stop_probe
   helpers_gone "$label" "$WORK/probe-pids" 3
 fi
 
