@@ -456,8 +456,10 @@ env_file_value() {
 }
 
 # PERSIST=1 in the env file: mount a directory for the supervisor's records and
-# session files. Set there and nowhere else, so every way of starting this repo's
-# container agrees on it. mount_state AGENT REPO_ABS ("" without a mounted repo).
+# session files. Set there and nowhere else, so no `run` can forget it. `test` is
+# thrown away afterwards and never gets the directory: it would be refused while
+# the reviewer is up, and trying another model would reset what the reviewer
+# saved. mount_state AGENT REPO_ABS ("" without a mounted repo).
 # The host creates the directory and never reads it: a review pass can write
 # anything in there.
 mount_state() {
@@ -471,6 +473,12 @@ mount_state() {
     0|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]) return 0 ;;
     *) die "PERSIST in $ENV_FILE must be 1 or 0 (got '$on')." ;;
   esac
+  if [ "$COMMAND" = test ]; then
+    log "test neither reads nor saves the state PERSIST keeps for run."
+    # Over the env file's, or the supervisor would warn that nothing is mounted.
+    RUN_FLAGS+=(-e PERSIST=0)
+    return 0
+  fi
   case "$agent" in claude|codex|dsh) ;; *) die "PERSIST=1: AGENT must be claude, codex, or dsh (got '$agent')." ;; esac
   if [ -n "$dir" ]; then
     # The env file is no shell script, so nothing else expands the tilde.
@@ -481,7 +489,6 @@ mount_state() {
     esac
   else
     [ -n "$repo_abs" ] || die "PERSIST=1 keeps its directory in the mounted repo; with --no-repo, set PERSIST_DIR in $ENV_FILE."
-    [ -n "$NAME" ] || derive_name
     case "$NAME" in .*|*/*) die "PERSIST=1: '$NAME' can't be used as a directory name; set PERSIST_DIR in $ENV_FILE." ;; esac
     top="$repo_abs/.claudebox"
     dir="$top/state/$NAME/$agent"

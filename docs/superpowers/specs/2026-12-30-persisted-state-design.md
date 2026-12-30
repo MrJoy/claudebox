@@ -23,6 +23,10 @@ draft had launcher flags. A flag forgotten once would start a container with no
 memory beside a directory that looks current. `PERSIST_DIR` alone turns nothing on
 and is a WARN, and a value that is neither on nor off is an error.
 
+`claudebox.sh test` never gets the directory. It is a throwaway container that
+people start beside the running reviewer, often with another model. With the
+directory it would be refused, or it would reset the reviewer's state.
+
 ## What is kept
 
 One directory per container name and agent, mounted read-write at

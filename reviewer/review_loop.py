@@ -926,9 +926,10 @@ def open_state(
     """The store STATE_DIR asks for, or the in-memory one."""
     directory = env.get("STATE_DIR", "").strip()
     if not directory:
-        if gh.pr_truthy(env.get("PERSIST")):
-            # The launcher turns PERSIST into the mount. A plain docker run
-            # passes the env file along and mounts nothing.
+        if env.get("PERSIST", "").strip().lower() not in ("", "0", "false", "no"):
+            # The launcher turns PERSIST into the mount and refuses a value it
+            # doesn't know. A plain docker run passes the env file along and does
+            # neither, so anything but off is worth the warning.
             log("WARN: PERSIST is set but no state directory is mounted; nothing will "
                 "survive this container. Start it with claudebox.sh, or mount a directory "
                 "and set STATE_DIR.")

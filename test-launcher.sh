@@ -752,11 +752,18 @@ if selected "$L"; then
   expect "$L" 0 -- "!claudebox-state" "!WARN: PERSIST"
 fi
 
-L="persist: test works out the name its directory needs"
+L="persist: test never touches what run keeps"
+if selected "$L"; then
+  env_with env-named GITHUB_REPOSITORY=o/r PERSIST=1 PERSIST_DIR=/x
+  for_real "$L" "the-reviewer" -- test --repo "$PREPO" --env-file "$WORK/env-named" --no-kindex
+  expect "$L" 0 -- "-e PERSIST=0" "test neither reads nor saves" "!claudebox-state" "!STATE_DIR"
+fi
+
+L="persist: run works out the name its directory needs"
 if selected "$L"; then
   env_with env-named GITHUB_REPOSITORY=o/r PERSIST=1
-  launch "$L" 0 -- -- test --repo "$PREPO" --env-file "$WORK/env-named" --no-kindex
-  expect "$L" 0 -- "/state/claudebox--o--r/claude:/claudebox-state"
+  launch "$L" 0 -- -- run --repo "$PREPO" --env-file "$WORK/env-named" --no-kindex
+  expect "$L" 0 -- "/state/claudebox--o--r/claude:/claudebox-state" "!PERSIST=0"
 fi
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"

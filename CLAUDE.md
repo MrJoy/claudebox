@@ -555,8 +555,10 @@ extra `gh` requests disappear along with the gate.
 
 With `PERSIST=1` in the env file, `claudebox.sh` mounts a host directory at
 `/claudebox-state` and sets `STATE_DIR`. The env file is the only way to turn it on,
-by the owner's ruling (2026-12-30): there is no flag, so `run` and `test` can't
-disagree about one repo. `PERSIST_DIR` picks the directory. Inside the container
+by the owner's ruling (2026-12-30): there is no flag, so no `run` can
+forget it. `test` never mounts the directory: it would be refused while the
+reviewer is up, and another model or `--export-sessions` would reset the saved
+state. `PERSIST_DIR` picks the directory. Inside the container
 `PERSIST` only matters when nothing was mounted, which is a WARN. `state_file.FileStateStore` then writes the decision core's records
 there and a new container picks them up: sessions resume, unchanged PRs stay
 unreviewed, rounds, holds and debts carry on, and `PR_NEW` keeps its cutoff. The

@@ -702,6 +702,10 @@ wires "quoted base URL is unwrapped" \
 wires "single-quoted values are unwrapped too" \
   PROVIDER=ollama OLLAMA_API_KEY="'k'" ANTHROPIC_CUSTOM_HEADERS="'$CF_HDR'" \
   -- ANTHROPIC_AUTH_TOKEN=k "ANTHROPIC_CUSTOM_HEADERS=$CF_HDR"
+# The launcher takes a quoted PERSIST, so the container has to read it the same.
+wires "quoted PERSIST is unwrapped and still warns without a mount" \
+  PROVIDER=ollama OLLAMA_API_KEY=k PERSIST='"1"' \
+  -- 'LOG:PERSIST was wrapped in quotes' 'LOG:PERSIST is set but no state directory'
 # Quotes only come off in matched pairs — a value that merely contains one is
 # left alone.
 wires "an interior quote is left alone" \

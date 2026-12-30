@@ -277,7 +277,7 @@ A new container normally starts new review sessions, and a new session takes sev
 PERSIST=1
 ```
 
-The launcher reads it from the env file it uses, and there is no flag, so every way you start that repo's container agrees.
+The launcher reads it from the env file it uses, and there is no flag. `claudebox.sh test` leaves the directory alone, so you can try another model while the reviewer runs.
 
 It keeps the review sessions, their round counts, what each persona last reviewed, what a usage limit left owing, and the `PR_NEW` cutoff. It works with all three agents, through `docker stop`, a rebuild or a crash. A review that was running when the container died is done again from the start, and may repeat a comment it had already posted. With `--mount-claude` or `--export-sessions`, the unfinished session file is kept beside the restored one as `<file>.interrupted`.
 

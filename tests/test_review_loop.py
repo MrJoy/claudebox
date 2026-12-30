@@ -3941,7 +3941,8 @@ class PersistTest(unittest.TestCase):
 
     def test_persist_without_a_mount_is_said_out_loud(self):
         # A plain docker run hands the env file on and mounts nothing.
-        for value, warned in (("1", True), ("0", False), (None, False)):
+        for value, warned in (("1", True), ("Yes", True), ("maybe", True), ("0", False),
+                              ("False", False), ("no", False), ("", False), (None, False)):
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 store = review_loop.open_state(
                     {} if value is None else {"PERSIST": value}, "dsh", "m", "/w", {})
