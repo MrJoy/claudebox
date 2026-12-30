@@ -77,6 +77,14 @@ cycle.
 session file is gone loses all its records, and its PR is treated as first seen,
 so the hold and the recall decide.
 
+**A session on its own is not a review.** A pass a limit cut leaves a session and
+no finished review. It is owed from the moment the limit is recorded, not from
+when the cycle settles, so a kill in between can't lose the debt. And when a PR
+goes back to first sight, the hold it gets goes by claudebox's comments, which a
+finished sibling may have left on the new head. So every persona whose last
+review is behind the sibling that finished last is owed too, whether a limit cut
+it, a kill did, or it never had its turn.
+
 **Personas.** A removed persona's records go. An added one makes every PR first
 seen again, so it waits for a push like today and doesn't buy a review of every
 open PR. When a persona's text changed, Claude Code and Codex sessions still

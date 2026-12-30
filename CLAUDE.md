@@ -573,6 +573,11 @@ default.
   that has since changed under Claude Code or Codex, which can't take new text on a
   resume. `_recall` leaves alone the pairs the store still knows. An added persona
   puts every PR back at first sight, so it waits for a push as it does today.
+- **A session on its own is not a finished review.** `record_limit` puts the pair in
+  `owed` at once, because a kill can come before `settle_cycle`. And whenever a PR
+  goes back to first sight, `FileStateStore._behind` owes every persona whose
+  fingerprint is behind that of the sibling that finished last. The restart hold
+  would otherwise go by that sibling's comments and keep them waiting for a push.
 - **One container per directory.** The launcher looks for the
   `claudebox.state` label on running containers, and the supervisor holds an
   `flock`, which the kernel drops when it dies.
