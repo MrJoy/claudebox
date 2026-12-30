@@ -318,7 +318,12 @@ DEFAULT_PLAN_MAX_ROUNDS = 4
 # How long a session may sit before its pair starts a fresh one. Measured on
 # Ollama Cloud: the prompt cache was gone for 3% of resumes inside half an hour,
 # about half between one and one and a half, and 95% past two hours.
+#
+# Never under dsh. A fresh session costs fewer tokens than such a resume and far
+# more model time, 2.5 minutes a pass against 0.9, and Ollama's session and
+# weekly limits count time (docs/research/token-efficiency.md).
 DEFAULT_SESSION_MAX_IDLE_SECONDS = 7200
+DEFAULT_SESSION_MAX_IDLE_SECONDS_DSH = 0
 
 
 def _positive_int(env: Mapping[str, str], name: str, default: int) -> int:
@@ -430,8 +435,8 @@ class Supervisor:
         persona_phases: Optional[Dict[Tuple[str, str], int]] = None,
         plan_max_rounds: int = 0,
         agent: str = "claude",
-        own_comments: Optional[Callable[[int], Optional["gh.OwnComments"]]] = None,
-        post_no_findings: Optional[Callable[[int, str, bool], bool]] = None,
+        own_comments: Optional[Callable[[int, str], Optional["gh.OwnComments"]]] = None,
+        post_no_findings: Optional[Callable[[int, str, bool, str], bool]] = None,
         session_max_idle: int = 0,
         clock: Callable[[], float] = time.time,
     ):
@@ -499,8 +504,11 @@ class Supervisor:
     ) -> Optional[str]:
         return self.decider.note_signal(pr, signal, same_diff)
 
-    def defer_first_lookup(self, pr: int) -> Tuple[bool, Optional[str]]:
-        return self.decider.defer_first_lookup(pr)
+    def defer_failed_lookup(self, pr: int) -> Tuple[bool, Optional[str]]:
+        return self.decider.defer_failed_lookup(pr)
+
+    def lookup_worked(self, pr: int) -> None:
+        self.decider.lookup_worked(pr)
 
     def carry_unchanged_diff(
         self,
@@ -738,6 +746,8 @@ class Supervisor:
                     (self.reviewed[p] for p in to_run if p in self.reviewed), None
                 )
                 reason = signals_mod.change_reason(prior, signal) or "no session"
+                if prior is None and any(p in self.state.recalled for p in to_run):
+                    reason = "first review since the restart"
                 log(f"PR #{group.pr} [{group.mode}]: {reason}.")
             for pair in to_run:
                 self.decider.rotate_if_idle(pair)
@@ -774,7 +784,7 @@ class Supervisor:
             if before is not None and all(
                 results.get(p) is not None and results[p].rc == 0 for p in to_run
             ):
-                self._report_clean(group.pr, before)
+                self._report_clean(group, before)
 
             # Evaluated at the barrier rather than per pass. A success anywhere
             # in the group resets it: the provider is alive.
@@ -834,13 +844,13 @@ class Supervisor:
             return None
         if set(to_run) != {p for p in group.pairs if not self._capped(p)}:
             return None
-        before = self.own_comments(group.pr)
+        before = self.own_comments(group.pr, group.mode)
         if before is None:
             log(f"WARN: could not read PR #{group.pr}'s comments before its "
                 "review; it gets no \"No findings\" comment this round.")
         return before
 
-    def _report_clean(self, pr: int, before) -> None:
+    def _report_clean(self, group: Group, before) -> None:
         """Post "No findings", or "No new findings", when the round had none.
 
         Compared on GitHub rather than read off the passes: a persona that ran
@@ -856,7 +866,8 @@ class Supervisor:
         wording whenever something was said before: a reply may stand by its
         finding, and the comment must not call that clean.
         """
-        after = self.own_comments(pr)
+        pr = group.pr
+        after = self.own_comments(pr, group.mode)
         if after is None:
             log(f"WARN: could not read PR #{pr}'s comments after its review; "
                 "not posting \"No findings\".")
@@ -867,7 +878,7 @@ class Supervisor:
         if before.posted_for_head and not before.human_since:
             return
         new = bool(posted) or before.posted_for_head
-        if self.post_no_findings(pr, before.head_oid, new):
+        if self.post_no_findings(pr, before.head_oid, new, group.mode):
             log(f"PR #{pr}: no {'new ' if new else ''}findings; "
                 "posted the supervisor's comment.")
         else:
@@ -975,7 +986,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         max_passes = _positive_int(env, "MAX_PASSES_PER_SESSION", 0)
         plan_max_rounds = _positive_int(env, "PLAN_MAX_ROUNDS", DEFAULT_PLAN_MAX_ROUNDS)
         session_max_idle = _positive_int(
-            env, "SESSION_MAX_IDLE_SECONDS", DEFAULT_SESSION_MAX_IDLE_SECONDS)
+            env, "SESSION_MAX_IDLE_SECONDS",
+            DEFAULT_SESSION_MAX_IDLE_SECONDS_DSH if agent == "dsh"
+            else DEFAULT_SESSION_MAX_IDLE_SECONDS)
         review_model = _required(env, "REVIEW_MODEL")
         work_repo = _required(env, "WORK_REPO")
         notice = repo_config.local_mode_notice(work_repo)
@@ -1077,9 +1090,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         agent=agent,
         # subprocess.run is looked up per call, not bound here, so a test
         # that stubs it reaches these too.
-        own_comments=lambda n: gh.own_comments(n, env, run=subprocess.run),
-        post_no_findings=lambda n, head, new: gh.post_no_findings(
-            n, head, env, new, run=subprocess.run),
+        own_comments=lambda n, mode: gh.own_comments(n, env, mode, run=subprocess.run),
+        post_no_findings=lambda n, head, new, mode: gh.post_no_findings(
+            n, head, env, new, mode, run=subprocess.run),
         session_max_idle=session_max_idle,
     )
     tracker = signals_mod.Tracker()
@@ -1165,10 +1178,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     # instead of "fail open forever".
                     sig = signals_mod.degraded(snap)
                     if sig is not None:
-                        # The restart hold is asked once per PR, and a failed
-                        # lookup can't answer it, so look again first. A PR
-                        # with no updatedAt still fails open on every poll.
-                        leave, line = supervisor.defer_first_lookup(snap.number)
+                        # A failed lookup is not a change to the PR, and it
+                        # can't answer the restart hold, so look again first.
+                        # A PR with no updatedAt still fails open on every poll.
+                        leave, line = supervisor.defer_failed_lookup(snap.number)
                         if line:
                             log(line)
                         if leave:
@@ -1185,6 +1198,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         log(f"WARN: could not read PR #{snap.number}'s "
                             "comment activity; reviewing it rather than "
                             "skipping it.")
+                else:
+                    supervisor.lookup_worked(snap.number)
                 if sig is not None:
                     signals_by_pr[snap.number] = sig
 

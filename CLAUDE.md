@@ -67,7 +67,7 @@ The design is built entirely around one constraint: **the loop runs unattended i
 
 - **A cycle** is `check_litellm` → `git fetch` → enumerate candidate PRs, each tagged with its review mode → the change gate, which drops what hasn't moved and defers what moved too recently → walk the remaining PRs one at a time, running each PR's personas together behind a barrier → poll again. The supervisor controls cadence, PR selection, review mode, persona order, and crash-recovery; Claude reviews the one PR it's handed, as the one persona it's handed. `MAX_CYCLES` bounds how many cycles run before the process exits: unset or `0` means forever, which is what an unattended container wants, and it is how both bash suites terminate deterministically. `claudebox.sh` passes it to nothing, so a foreground `claudebox.sh test` still loops until interrupted unless the operator's env file carries `MAX_CYCLES=1`. See `.env.example` for what an unparsable value does. The sleep at the end is a poll interval now, not a review interval: see "Change-driven re-review" below for what makes that distinction hold.
 
-- **One Claude session per (PR, mode, persona) triple.** The supervisor enumerates candidate PRs from exactly one selector (`PR_ALL`/`PR_ASSIGNEE`/`PR_AUTHOR`/`PR_IDS`/`PR_SEARCH`/`PR_NEW`; zero or multiple is a hard error, except that `PR_NEW` narrows `PR_ASSIGNEE` or `PR_AUTHOR` rather than counting as a second selector) and reviews each PR with each persona enabled for that PR's mode in its own session, held in `Supervisor.sessions`, an in-memory dict keyed by `Pair`. A pair's first review starts a new `claude -p` session (recovering its `session_id` from the `stream-json` output); later cycles `--resume` that pair's id so that persona won't re-raise findings on that PR. Prompts are `{{PR}}`-templated and per-mode, built once at startup by `prompts.build` and held in `Supervisor.review_prompts`/`followup_prompts`, keyed by mode (code mode uses `REVIEW_PROMPT` on start and `FOLLOWUP_PROMPT` on resume; plan mode uses `PLAN_REVIEW_PROMPT` and `PLAN_FOLLOWUP_PROMPT`; what follows describes the code pair, and "Review modes and personas" below covers the plan pair). Both defaults carry `GH_STANZA`, spelling out what the privilege-minimized token can actually do: `gh pr view` must be given an explicit `--json` field list, and `gh pr checks` cannot be used at all. Both otherwise need a permission no fine-grained PAT can be granted — a bare `gh pr view` implicitly fetches `statusCheckRollup` — and the resulting failure reads like a misconfigured token, so a session that hits it tends to start guessing at the diff instead of reading it. The stanza is repeated in the followup rather than left to the session's own history, because a long-resumed session's earliest turns are the first thing a context summary drops. Like the Linear stanza it applies to the **defaults only**, so an operator override reaches Claude verbatim — except for `WORKTREE_STANZA`, the one stanza that goes onto an override too, and only when that mode's personas actually run concurrently (see "Personas in parallel"), and the round line, except under dsh. The defaults name no review topics. They tell the persona to review from the angle its system prompt sets out, and only from that angle, and each tree's `_shared.md` gives the test a persona applies before posting: would its own instructions have sent it looking for this finding? Until 2026-10-20 the code default listed test quality, security, correctness and architecture and carried a test-mutation procedure. A checklist in the user turn outweighs an angle in the system prompt, so every persona reviewed all four: meacjis/MEA#1512 drew eleven comments carrying three findings, one of them posted by five personas. The test procedure (for each test the PR adds, mentally revert the lines it depends on and raise a finding if it would still pass, plus the neighbouring mutations and the as-implemented smells) is now code-mode Adversarial's, in `personas/code/adversarial.md`. It still exists because a real review missed a PR whose tests passed identically with the change reverted. In the system prompt it reaches resumed passes, where tests added in answer to earlier findings land, and operator overrides. `tests/fixtures/` pins all four assembled prompts byte-for-byte, which is what would catch an edit that changed one of them by accident. A failed pass drops that pair's session id, so its next cycle starts fresh (and may re-comment once — accepted noise). `MAX_PASSES_PER_SESSION` optionally rotates a pair's session to bound context growth (per pair). The map is in-memory, so a container restart may re-review each PR once per persona.
+- **One Claude session per (PR, mode, persona) triple.** The supervisor enumerates candidate PRs from exactly one selector (`PR_ALL`/`PR_ASSIGNEE`/`PR_AUTHOR`/`PR_IDS`/`PR_SEARCH`/`PR_NEW`; zero or multiple is a hard error, except that `PR_NEW` narrows `PR_ASSIGNEE` or `PR_AUTHOR` rather than counting as a second selector) and reviews each PR with each persona enabled for that PR's mode in its own session, held in `Supervisor.sessions`, an in-memory dict keyed by `Pair`. A pair's first review starts a new `claude -p` session (recovering its `session_id` from the `stream-json` output); later cycles `--resume` that pair's id so that persona won't re-raise findings on that PR. Prompts are `{{PR}}`-templated and per-mode, built once at startup by `prompts.build` and held in `Supervisor.review_prompts`/`followup_prompts`, keyed by mode (code mode uses `REVIEW_PROMPT` on start and `FOLLOWUP_PROMPT` on resume; plan mode uses `PLAN_REVIEW_PROMPT` and `PLAN_FOLLOWUP_PROMPT`; what follows describes the code pair, and "Review modes and personas" below covers the plan pair). Both defaults carry `GH_STANZA`, spelling out what the privilege-minimized token can actually do: `gh pr view` must be given an explicit `--json` field list, and `gh pr checks` cannot be used at all. Both otherwise need a permission no fine-grained PAT can be granted — a bare `gh pr view` implicitly fetches `statusCheckRollup` — and the resulting failure reads like a misconfigured token, so a session that hits it tends to start guessing at the diff instead of reading it. The stanza is repeated in the followup rather than left to the session's own history, because a long-resumed session's earliest turns are the first thing a context summary drops. Like the Linear stanza it applies to the **defaults only**, so an operator override reaches Claude verbatim — except for `WORKTREE_STANZA`, the one stanza that goes onto an override too, and only when that mode's personas actually run concurrently (see "Personas in parallel"), and the round line, except under dsh. The defaults name no review topics. They tell the persona to review from the angle its system prompt sets out, and only from that angle, and each tree's `_shared.md` gives the test a persona applies before posting: would its own instructions have sent it looking for this finding? Until 2026-10-20 the code default listed test quality, security, correctness and architecture and carried a test-mutation procedure. A checklist in the user turn outweighs an angle in the system prompt, so every persona reviewed all four: meacjis/MEA#1512 drew eleven comments carrying three findings, one of them posted by five personas. The test procedure (for each test the PR adds, mentally revert the lines it depends on and raise a finding if it would still pass, plus the neighbouring mutations and the as-implemented smells) is now code-mode Adversarial's, in `personas/code/adversarial.md`. It still exists because a real review missed a PR whose tests passed identically with the change reverted. In the system prompt it reaches resumed passes, where tests added in answer to earlier findings land, and operator overrides. `tests/fixtures/` pins all four assembled prompts byte-for-byte, which is what would catch an edit that changed one of them by accident. A failed pass drops that pair's session id, so its next cycle starts fresh (and may re-comment once — accepted noise). `MAX_PASSES_PER_SESSION` optionally rotates a pair's session to bound context growth (per pair). The map is in-memory, so a container restart starts new sessions (see "Change-driven re-review" for what it still knows).
 
   Why not Claude Code's `/loop`? `/loop` needs a live interactive session; headless `-p` exits after each response. This loop plus `--resume` gives the same continuous, context-retaining behavior while staying headless and crash-safe.
 
@@ -206,14 +206,20 @@ why `test-personas.sh`'s default-set peak is four in flight, not five.
 ### Idle sessions
 
 `Decider.rotate_if_idle` drops a pair's session when it last finished a pass
-more than `SESSION_MAX_IDLE_SECONDS` ago (default 7200), and the pass starts
-fresh. `run_cycle` calls it only for pairs about to run. That placement is
+more than `SESSION_MAX_IDLE_SECONDS` ago (default 7200, and 0, never, under dsh),
+and the pass starts fresh. `run_cycle` calls it only for pairs about to run. That placement is
 load-bearing: `gate_holds` runs any pair with no session, so dropping one
 earlier would buy a review of an unchanged PR, which is what
 `MAX_PASSES_PER_SESSION` does. `StateStore.session_used` holds the clock.
 `record_limit` clears it, so a session a limit cut is resumed however long the
 limit lasts: it may have posted part of a round, and a fresh one would post
 that part again.
+
+dsh is the exception because Ollama's session and weekly limits count time, not
+tokens. A resume past two hours re-reads its history at full price and then
+does little: 0.9 minutes on the model a pass. A fresh session has to find its
+way around again and took 2.5. In tokens at Ollama's list prices the fresh one is
+22% cheaper, which is why an operator on a per-token plan may want to set it.
 
 A pair past round 1 with no session is told the commit it last reviewed
 (`round_stanza`'s `since`, from `reviewed`). The ordinary wording has a persona
@@ -248,7 +254,8 @@ overrides. Three things are deliberate:
   findings" (below), founder ruling 2026-12-14; until then it posted nothing.
 
 **"No findings".** When a PR's personas all finish a round and none of them
-posted, the supervisor posts `No findings at <head[:7]>.`, signed
+posted, the supervisor posts `No findings at <head[:7]>.` (`<head[:7]> (plan).` in
+plan mode), signed
 `-claudebox (Supervisor)` (`signals.no_findings_body`). A clean PR would
 otherwise carry no claudebox comment, and the restart hold below would have
 nothing to go on. `Supervisor._before_round` reads claudebox's own comment ids
@@ -405,26 +412,54 @@ a human's that mentions the marker in prose, counts as claudebox's and can
 hold a PR until its next push or unsigned comment. `state.held` keeps the fingerprint the hold
 was taken at; `gate_holds` holds the PR while the fingerprint is equal, and
 `note_signal` drops the entry the first time it differs, after which the
-PR's pairs run with no session, as on first sight. The hold is per PR, so a
+PR's pairs run with new sessions, from the round described below. The hold is per PR, so a
 persona a limit cut before the restart waits for the PR to move like the
 rest. Three other changes made while the container was down do not lift it,
 because nothing on GitHub records them against claudebox's comments: a
-`PLAN_LABEL` added to a held PR, a persona the operator added, and a new base
+`PLAN_LABEL` added to a held PR (or taken off one whose last plan round had
+findings), a persona the operator added, and a new base
 branch, even with that base merged in. All wait for the next push or reply. It needs the gate: with `REVIEW_ON_CHANGE=0`
 there is no fingerprint and nothing holds.
 
-**A failed first lookup is retried before it costs the hold.** The hold is
-asked once per PR, and a failed lookup can't answer it, so one dropped
-connection at startup used to buy a full review of a covered PR (seen live
-2026-12-29). `Decider.defer_first_lookup` now leaves a PR that isn't in
-`state.seen` for the next poll, up to `FIRST_LOOKUP_RETRIES` (3) times, and
-`main` takes it out of the cycle the way it does a settling PR. It isn't marked
-seen, so the lookup that works is still its first sighting. `Tracker.forget`
-drops the cached failure, or the next poll would never ask GitHub.
-`state.failed_first_lookups` counts per PR rather than per `updatedAt`, so a PR
-that keeps moving through an outage still runs out of retries and gets its
-review. A PR first seen after launch gets the same retries. One with an empty
-`updatedAt` does not and is reviewed at once, as before.
+**A restarted container picks a PR up where the last one left it.** The rounds
+die with the container, so a PR that had moved used to get round 1, the whole
+change, from every persona again: 41% of the model time measured on 2026-12-29,
+at 6.6 minutes a pass where a resumed one took 0.6. At first sight, held or not,
+`Decider._recall` now sets `rounds` to 1 and `recalled` to the commit in
+`Signal.own_finished`, so the personas start at round 2 with `round_stanza`'s
+`since`. The sessions are still new. `signals.finished_head` decides the commit,
+and it takes the supervisor's own comment and nothing else, because that goes up
+only after a round every persona finished. It is stricter than `covered_head`: a
+persona's comment proves nothing about its siblings, since a restart or a usage
+limit can cut a round short after some have posted, and one that never got its
+turn must read the whole change. "The commit before the newest one must be
+finished" looks like a second proof and is not. Two limits in a row, a reply in an
+old thread, and the 100-comment window each break it (PR #40's first review).
+With no such comment the PR gets round 1. On 15 PRs from a real restart the strict
+rule covered 9 of the 10 that ran, the same 9 as the looser one.
+`recalled` must stay apart from `reviewed`. A limit leaves a pair with a session
+and no finished pass, and the gate reads a session plus a matching `reviewed` as
+done. A persona the operator added while the container was down starts at round 2
+as well; it is per PR like the hold. Plan mode always starts over, since a plan's
+rounds count toward `PLAN_MAX_ROUNDS`, and a plan round's comment says
+`(plan)`, so it can't pass for a code round once the label is gone. All three
+readers of that comment go by the mode: `finished_head`, the hold
+(`covered_head`), and `own_comments`, or a code round on the same head would
+think it had already been reported and leave no proof. Plan comments from before
+2026-12-30 don't carry the mark.
+
+**A failed lookup is not a change to the PR.** It can't answer the restart hold,
+and reviewing on one cost two rounds, for the failure and for the recovery: 16
+rounds in six hours of a flaky connection on 2026-12-29.
+`Decider.defer_failed_lookup` leaves the PR for the next poll, up to
+`LOOKUP_RETRIES` (3) times in a row, and `main` takes it out of the cycle the way
+it does a settling PR. It isn't marked seen, so the lookup that works can still
+take the hold. `Tracker.forget` drops the cached failure, or the next poll would
+never ask GitHub. `state.failed_lookups` counts per PR rather than per
+`updatedAt`, so a PR that keeps moving through an outage still runs out of
+retries and gets its review, and a lookup that works clears it. A push waits for
+the retry too. A PR with an empty `updatedAt` gets no retries and is reviewed at
+once, as before.
 
 **`owed` runs ahead of the gate.** `pairs_to_run` checks what a group owes
 before it asks `signals_by_pr` anything, so a pair a limit or a failure cut
@@ -445,19 +480,18 @@ again. A limited pair, an unstarted pair, and a gate-narrowed pair all land
 back on the right side of that check without `owed` needing to have
 remembered them.
 
-**A stage-two failure fails open once per `updatedAt` change**, once the
-retries a PR's first lookup gets have run out (above), and the WARN
+**A stage-two failure fails open once per `updatedAt` change**, once its
+retries have run out (above), and the WARN
 says which PR it named and, when the snapshot's `updatedAt` is non-empty,
 that it is gated on `updatedAt` rather than reviewed unconditionally — the
 wording varies by whether there is an `updatedAt` to key on, not by which
-poll this is. A PR this process has already looked up is reviewed in full on
-the poll that fails, unlike the `ids` selector's mode
+poll this is. The PR is then reviewed in full, unlike the `ids` selector's mode
 lookup, which skips on failure because a wrong-mode review posts comments
 nobody can take back — here the mode is already known from stage one, so the
 worst a redundant pass costs is noise. `Tracker` still records the failed
 lookup against that `updatedAt` (`self._cache[number] = None`), which bounds
 the API cost of a persistent `gh` outage to one lookup per `updatedAt`
-change, plus `FIRST_LOOKUP_RETRIES` for each PR over the life of the process.
+change, plus `LOOKUP_RETRIES` for each run of failures.
 The review cost is bounded the same way, not just the lookup: `main`
 does not put `Tracker`'s `None` straight into `signals_by_pr`. When the
 snapshot's `updatedAt` is non-empty, `signals.degraded` turns it into a
@@ -681,7 +715,7 @@ Under `AGENT=codex` the server is `required`; `codex_mcp.py kindex` is the comma
 
 ## Configuration
 
-All config is via environment variables (`.env.example` documents them). `AGENT` (`claude` default, `codex`, or `dsh`; see "Codex as the agent" and "DeepSeek Harness as the agent") picks the CLI. Under `codex` the provider variables below are ignored and `REVIEW_MODEL` defaults to `gpt-6.1-sol`; under `dsh` they are ignored too, `OLLAMA_API_KEY` is required, and `REVIEW_MODEL` defaults to `deepseek-v4.1-flash:1214`. Always required: `GITHUB_TOKEN`, `GITHUB_REPOSITORY`, and exactly one PR selector (`PR_ALL`/`PR_ASSIGNEE`/`PR_AUTHOR`/`PR_IDS`/`PR_SEARCH`/`PR_NEW`, with `PR_NEW` also allowed beside `PR_ASSIGNEE` or `PR_AUTHOR`). Provider selection: `PROVIDER` (default `ollama`) plus that provider's credential — `OLLAMA_API_KEY` (ollama), `ANTHROPIC_API_KEY` (anthropic), `ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY` (custom), `GATEWAY_UPSTREAM` (optional, default `anthropic`) + that upstream's base URL/project/region and `ANTHROPIC_CUSTOM_HEADERS` (cloudflare), or `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` (workersai); see "Backend selection" above. Optional for workersai: `LITELLM_PORT` (default 4000) and `SHIM_PORT` (default 4001) for the translator and the normalizer behind it, `SHIM_NORMALIZE` (default on) to remove that hop, and `LITELLM_DEBUG`. Optional: `REVIEW_MODEL` (provider-specific default, but required for `custom` and `cloudflare`), `ANTHROPIC_CUSTOM_HEADERS` (see below), `REVIEW_INTERVAL_SECONDS` (default `60`; a poll interval now, not a review interval — see "Change-driven re-review" above), `REVIEW_ON_CHANGE` (default on; `0` reviews every candidate on every poll, which was the whole behavior before this), `SETTLE_SECONDS` (default `30`, `0` disables it; how young a PR's newest change can be before this poll leaves it for the next one), `MAX_PASSES_PER_SESSION`, `SESSION_MAX_IDLE_SECONDS` (default `7200`, `0` never; see "Idle sessions"), `PR_EXCLUDE` (launcher `--exclude`; a `PR_IDS`-style list of numbers dropped from any selector's candidates, not a selector itself and never counted toward the exactly-one rule; validated in `gh.resolve_pr_selection`, applied in `gh.order_snapshots` and, under `PR_IDS`, before the per-PR lookups), `OLDEST_FIRST` (launcher `--oldest-first`; walks each cycle's candidates in ascending PR number, which is creation order, where the default is `gh pr list`'s newest-first and `PR_IDS`'s written order; applied in `gh.order_snapshots`, so the cut rotation in `order_groups` still runs on top of it), `SKIP_DRAFTS` (launcher `--no-drafts`; drops a PR whose `isDraft` is `true` from the candidates in `gh.order_snapshots`, after `PR_EXCLUDE`, and names those it dropped in the log each cycle; `isDraft` joins the stage-one `--json` list only while it is on, and a PR without the field is reviewed), `MAX_CYCLES` (how many cycles before the process exits; unset or `0` is forever, and an unparsable value is a startup error), `ALLOW_UNHARDENED`, `LINEAR_API_KEY` (see "Optional Linear context" above), `PLAN_LABEL` (default `plan`; a PR carrying it is reviewed in plan mode, everything else in code mode), `PLAN_MAX_ROUNDS` (default `4`, `0` no cap; how many rounds each persona reviews a plan PR before it stops, in memory, so a restart starts the count over), `PERSONAS` (code mode, default `red_team,adversarial,sme,minimalist,sage`), `PLAN_PERSONAS` (plan mode, default all eight), `MAX_CONCURRENT_PASSES` (how many of a PR's personas run at once; unset or `0` is all of them, `1` is one at a time and disarms the shared-worktree stanza and the `.git` lock for every mode, and an unparsable value is a startup error), `PERSONA_DIR` (default `/opt/claudebox/personas`, a parent of `code/` and `plan/`; see "Review modes and personas" above), `LIMIT_BACKOFF_SECONDS` (default `1800`), and eight prompt overrides. Four are code mode: `REVIEW_PROMPT` (new session) / `FOLLOWUP_PROMPT` (resumed passes), and `REVIEW_PROMPT_SUFFIX` / `FOLLOWUP_PROMPT_SUFFIX` (append to whichever of those is in effect, default or override). The other four are their plan-mode counterparts, `PLAN_REVIEW_PROMPT` / `PLAN_FOLLOWUP_PROMPT` / `PLAN_REVIEW_PROMPT_SUFFIX` / `PLAN_FOLLOWUP_PROMPT_SUFFIX`. All eight defaults live in `reviewer/prompts.py`, with the stanzas they share in `reviewer/_stanzas.py`, and none of the eight vars is quote-stripped. The supervisor reads all eight straight from the environment: the entrypoint neither validates nor forwards them.
+All config is via environment variables (`.env.example` documents them). `AGENT` (`claude` default, `codex`, or `dsh`; see "Codex as the agent" and "DeepSeek Harness as the agent") picks the CLI. Under `codex` the provider variables below are ignored and `REVIEW_MODEL` defaults to `gpt-6.1-sol`; under `dsh` they are ignored too, `OLLAMA_API_KEY` is required, and `REVIEW_MODEL` defaults to `deepseek-v4.1-flash:1214`. Always required: `GITHUB_TOKEN`, `GITHUB_REPOSITORY`, and exactly one PR selector (`PR_ALL`/`PR_ASSIGNEE`/`PR_AUTHOR`/`PR_IDS`/`PR_SEARCH`/`PR_NEW`, with `PR_NEW` also allowed beside `PR_ASSIGNEE` or `PR_AUTHOR`). Provider selection: `PROVIDER` (default `ollama`) plus that provider's credential — `OLLAMA_API_KEY` (ollama), `ANTHROPIC_API_KEY` (anthropic), `ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY` (custom), `GATEWAY_UPSTREAM` (optional, default `anthropic`) + that upstream's base URL/project/region and `ANTHROPIC_CUSTOM_HEADERS` (cloudflare), or `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` (workersai); see "Backend selection" above. Optional for workersai: `LITELLM_PORT` (default 4000) and `SHIM_PORT` (default 4001) for the translator and the normalizer behind it, `SHIM_NORMALIZE` (default on) to remove that hop, and `LITELLM_DEBUG`. Optional: `REVIEW_MODEL` (provider-specific default, but required for `custom` and `cloudflare`), `ANTHROPIC_CUSTOM_HEADERS` (see below), `REVIEW_INTERVAL_SECONDS` (default `60`; a poll interval now, not a review interval — see "Change-driven re-review" above), `REVIEW_ON_CHANGE` (default on; `0` reviews every candidate on every poll, which was the whole behavior before this), `SETTLE_SECONDS` (default `30`, `0` disables it; how young a PR's newest change can be before this poll leaves it for the next one), `MAX_PASSES_PER_SESSION`, `SESSION_MAX_IDLE_SECONDS` (default `7200`, or `0` under dsh; `0` never; see "Idle sessions"), `PR_EXCLUDE` (launcher `--exclude`; a `PR_IDS`-style list of numbers dropped from any selector's candidates, not a selector itself and never counted toward the exactly-one rule; validated in `gh.resolve_pr_selection`, applied in `gh.order_snapshots` and, under `PR_IDS`, before the per-PR lookups), `OLDEST_FIRST` (launcher `--oldest-first`; walks each cycle's candidates in ascending PR number, which is creation order, where the default is `gh pr list`'s newest-first and `PR_IDS`'s written order; applied in `gh.order_snapshots`, so the cut rotation in `order_groups` still runs on top of it), `SKIP_DRAFTS` (launcher `--no-drafts`; drops a PR whose `isDraft` is `true` from the candidates in `gh.order_snapshots`, after `PR_EXCLUDE`, and names those it dropped in the log each cycle; `isDraft` joins the stage-one `--json` list only while it is on, and a PR without the field is reviewed), `MAX_CYCLES` (how many cycles before the process exits; unset or `0` is forever, and an unparsable value is a startup error), `ALLOW_UNHARDENED`, `LINEAR_API_KEY` (see "Optional Linear context" above), `PLAN_LABEL` (default `plan`; a PR carrying it is reviewed in plan mode, everything else in code mode), `PLAN_MAX_ROUNDS` (default `4`, `0` no cap; how many rounds each persona reviews a plan PR before it stops, in memory, so a restart starts the count over), `PERSONAS` (code mode, default `red_team,adversarial,sme,minimalist,sage`), `PLAN_PERSONAS` (plan mode, default all eight), `MAX_CONCURRENT_PASSES` (how many of a PR's personas run at once; unset or `0` is all of them, `1` is one at a time and disarms the shared-worktree stanza and the `.git` lock for every mode, and an unparsable value is a startup error), `PERSONA_DIR` (default `/opt/claudebox/personas`, a parent of `code/` and `plan/`; see "Review modes and personas" above), `LIMIT_BACKOFF_SECONDS` (default `1800`), and eight prompt overrides. Four are code mode: `REVIEW_PROMPT` (new session) / `FOLLOWUP_PROMPT` (resumed passes), and `REVIEW_PROMPT_SUFFIX` / `FOLLOWUP_PROMPT_SUFFIX` (append to whichever of those is in effect, default or override). The other four are their plan-mode counterparts, `PLAN_REVIEW_PROMPT` / `PLAN_FOLLOWUP_PROMPT` / `PLAN_REVIEW_PROMPT_SUFFIX` / `PLAN_FOLLOWUP_PROMPT_SUFFIX`. All eight defaults live in `reviewer/prompts.py`, with the stanzas they share in `reviewer/_stanzas.py`, and none of the eight vars is quote-stripped. The supervisor reads all eight straight from the environment: the entrypoint neither validates nor forwards them.
 
 ## Gotchas when editing
 
@@ -708,11 +742,10 @@ All config is via environment variables (`.env.example` documents them). `AGENT`
 - `signals.Tracker` and `Supervisor.reviewed` must stay in memory. Persisting a
   fingerprint without persisting the session map would leave a fresh session
   that has never read the PR believing it had already reviewed it.
-- `Signal.own_head`, `own_head_since` and `base_ref` are `compare=False`, and
+- `Signal.own_head`, `own_head_since`, `own_finished` and `base_ref` are `compare=False`, and
   must stay so. The gate compares `Signal`s, and every pass posts claudebox's own
   comments: a fingerprint that moved on them would re-review a PR after every
-  pass. `signals.Tracker` rebuilds a cached `Signal` field by field, so a new
-  field goes there too.
+  pass.
 - `test-personas.sh`'s `gh` stub advances `headRefOid` between its two cycles on
   purpose. Freeze it and the suite's central assertion, that a resumed pass
   still carries its persona, silently stops being reached.

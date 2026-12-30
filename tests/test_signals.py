@@ -309,12 +309,14 @@ class TrackerTest(unittest.TestCase):
 
     def test_cache_keeps_own_comment_fields(self):
         t = signals.Tracker()
-        sig = signals.Signal("abc", "code", "t1", own_head="abc", own_head_since="t2")
+        sig = signals.Signal("abc", "code", "t1", own_head="abc", own_head_since="t2",
+                             own_finished="abc")
         snap = Snap(updated_at="t1")
         t.signal_for(snap, self.fetch(sig))
         again = t.signal_for(snap, self.fetch(sig))
         self.assertEqual(self.calls, [12])
-        self.assertEqual((again.own_head, again.own_head_since), ("abc", "t2"))
+        self.assertEqual((again.own_head, again.own_head_since, again.own_finished),
+                         ("abc", "t2", "abc"))
 
 
 class LaunchHoldTest(unittest.TestCase):
@@ -444,6 +446,51 @@ class LaunchHoldTest(unittest.TestCase):
         self.assertFalse(self._held(seen))
         self.assertTrue(self._held(
             seen + [("t4", signals.no_new_findings_body(self.HEAD), "abcdef1")]))
+
+    def test_only_the_supervisor_shows_a_round_finished(self):
+        for body in (signals.no_findings_body, signals.no_new_findings_body):
+            self.assertEqual(signals.finished_head([
+                ("t1", "should-fix: x -claudebox (sage)"),
+                ("t2", body(self.HEAD).replace("\n", "\r\n"))]), self.HEAD[:7])
+        # A restart or a limit may have cut a round with any of these short.
+        for body in ("should-fix: x -claudebox (sage)", "Why?", None,
+                     "No findings at abcdef1.\n\n-claudebox (Sage)",
+                     "> No findings at abcdef1.\n\nSure? -claudebox (Supervisor)"):
+            self.assertEqual(signals.finished_head([("t1", body)]), "")
+        self.assertEqual(signals.finished_head([]), "")
+
+    def test_the_newest_finished_round_counts(self):
+        self.assertEqual(signals.finished_head([
+            ("t3", signals.no_new_findings_body("ccccccc")),
+            ("t4", "should-fix: x -claudebox (sage)"),
+            ("t1", signals.no_findings_body("ddddddd"))]), "ccccccc")
+
+    def test_a_plan_round_is_not_a_code_round(self):
+        # Its label may be gone by the restart, and the code personas have not
+        # read a line of it.
+        for body in (signals.no_findings_body, signals.no_new_findings_body):
+            text = body(self.HEAD, "plan")
+            self.assertIn("at abcdef1 (plan).", text)
+            self.assertEqual(signals.finished_head([("t2", text)]), "")
+            # It still says the head was covered, for the hold.
+            self.assertEqual(signals.no_findings_head(text), "abcdef1")
+            self.assertEqual(signals.supervisor_spoke([("t2", text)], self.HEAD), "t2")
+
+    def test_a_plan_round_does_not_hold_the_code_review(self):
+        # The label came off while the container was down. Held, the PR would
+        # wait for a push before any code persona read it.
+        plan = ("t2", signals.no_findings_body(self.HEAD, "plan"), "abcdef1")
+        code = ("t3", signals.no_findings_body(self.HEAD), "abcdef1")
+
+        def held(mode, *seen):
+            head, since = signals.covered_head(seen, mode)
+            return signals.held_at_launch(signals.Signal(
+                self.HEAD, mode, "", own_head=head, own_head_since=since))
+        self.assertFalse(held("code", plan))
+        self.assertTrue(held("plan", plan))
+        self.assertTrue(held("code", plan, code))
+        # Plan comments from before the mark read like code ones.
+        self.assertTrue(held("plan", code))
 
     def test_no_findings_on_an_older_commit_answers_nothing_here(self):
         # After the reply, so taking it as the bound would hold the PR.

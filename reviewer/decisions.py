@@ -17,12 +17,11 @@ import signals as signals_mod
 from common import Pair, log
 from state import StateStore
 
-# How many more polls a PR's first comment lookup gets when it fails, before the
-# PR is reviewed without one. The restart hold is asked only at first sight, so
-# giving up costs a full round on a PR claudebox may already have covered. A
-# constant and small: it rides out a dropped connection, and an outage longer
-# than this must not stop reviews.
-FIRST_LOOKUP_RETRIES = 3
+# How many more polls a PR's comment lookup gets when it fails, before the PR is
+# reviewed without one. Giving up costs a round on a PR that may not have
+# changed, and one more when the lookup recovers. A constant and small: it rides
+# out a dropped connection, and an outage longer than this must not stop reviews.
+LOOKUP_RETRIES = 3
 
 
 @dataclass(frozen=True)
@@ -111,7 +110,7 @@ class Decider:
         since = ""
         if self.state.sessions.get(pair) is None:
             last = self.state.reviewed.get(pair)
-            since = last.head_oid if last is not None else ""
+            since = last.head_oid if last is not None else self.state.recalled.get(pair, "")
         return prompts_mod.round_stanza(pair.mode, self.round_for(pair), since)
 
     def pairs_to_run(
@@ -249,40 +248,72 @@ class Decider:
         state = self.state
         if pr not in state.seen:
             state.seen.add(pr)
+            recalled = self._recall(pr, signal)
             if signals_mod.held_at_launch(signal, same_diff):
                 state.held[pr] = signal
                 return (f"PR #{pr}: nothing new since claudebox's last comment "
                         f"on {signal.own_head[:7]}; holding it until a push or "
                         "a reply.")
+            if recalled:
+                return (f"PR #{pr}: claudebox finished a round at "
+                        f"{signal.own_finished[:7]} before this start; reviewing "
+                        "what came after it.")
             return None
         if pr in state.held and state.held[pr] != signal:
             del state.held[pr]
             return f"PR #{pr}: activity since the restart hold; reviewing it."
         return None
 
-    def defer_first_lookup(self, pr: int) -> Tuple[bool, Optional[str]]:
+    def _recall(self, pr: int, signal: Optional["signals_mod.Signal"]) -> bool:
+        """Pick a PR up where an earlier container left it.
+
+        The rounds and the sessions died with that container, and a PR that had
+        moved used to get round 1, the whole change, from every persona again.
+        When GitHub shows that a round finished, the personas start at round 2
+        instead, told the commit it covered. The session is still new.
+
+        The commit does not go in `reviewed`, which says a pass finished here.
+        A usage limit can leave a pair with a session and no finished pass, and
+        the gate would take the two together for a review.
+
+        Code mode only: a plan's rounds count toward PLAN_MAX_ROUNDS.
+        """
+        if signal is None or signal.mode != "code" or not signal.own_finished:
+            return False
+        for persona in self.personas.get(signal.mode, []):
+            pair = Pair(pr, signal.mode, persona)
+            self.state.rounds[pair] = 1
+            self.state.recalled[pair] = signal.own_finished
+        return True
+
+    def defer_failed_lookup(self, pr: int) -> Tuple[bool, Optional[str]]:
         """Whether to leave a PR whose comment lookup just failed for the next
         poll, and a line for the log.
 
-        Only a PR the restart hold has not been asked about yet, and only
-        FIRST_LOOKUP_RETRIES times. A deferred PR is not marked seen, so the
-        lookup that finally works is still its first sighting. It has never run
-        either: nothing owes it, no cut stopped in it, and leaving it out of
-        the cycle loses no record.
+        LOOKUP_RETRIES times in a row at most. A failed lookup says nothing
+        about the PR, and reviewing on it cost two rounds: one on the failure
+        and one on the recovery. A deferred PR is not marked seen, so the lookup
+        that finally works can still take the restart hold. Leaving it out of
+        the cycle can drop what it owes, and that is harmless for the reason it
+        is when a PR settles: a pair still owed a review has no session or a
+        stale fingerprint, so it runs once the PR is back.
         """
         state = self.state
-        if pr in state.seen:
-            return False, None
-        failures = state.failed_first_lookups.get(pr, 0) + 1
-        state.failed_first_lookups[pr] = failures
-        if failures <= FIRST_LOOKUP_RETRIES:
+        failures = state.failed_lookups.get(pr, 0) + 1
+        state.failed_lookups[pr] = failures
+        if failures <= LOOKUP_RETRIES:
             return True, (
-                f"WARN: could not read PR #{pr}'s comments to see whether "
-                "claudebox already covered it; leaving it for the next poll "
-                f"(retry {failures} of {FIRST_LOOKUP_RETRIES}).")
-        return False, (
-            f"WARN: could not read PR #{pr}'s comments on {failures} polls; "
-            "reviewing it without knowing whether claudebox already covered it.")
+                f"WARN: could not read PR #{pr}'s comments; leaving it for the "
+                f"next poll (retry {failures} of {LOOKUP_RETRIES}).")
+        if failures == LOOKUP_RETRIES + 1:
+            return False, (
+                f"WARN: could not read PR #{pr}'s comments on {failures} polls; "
+                "reviewing it without knowing what was said.")
+        return False, None
+
+    def lookup_worked(self, pr: int) -> None:
+        """Give the PR its retries back."""
+        self.state.failed_lookups.pop(pr, None)
 
     def capped(self, pair: Pair) -> bool:
         """True when a plan pair has completed PLAN_MAX_ROUNDS rounds.

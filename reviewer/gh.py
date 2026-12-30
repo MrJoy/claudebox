@@ -458,8 +458,8 @@ def pr_signal(snapshot: PRSnapshot, env: Mapping[str, str],
     if fetched is None:
         return None
     entries = _entries(*fetched)
-    own_head, own_since = signals.covered_head(
-        (stamp, body, sha) for _i, stamp, body, sha in entries)
+    said = [(stamp, body, sha) for _i, stamp, body, sha in entries]
+    own_head, own_since = signals.covered_head(said, snapshot.mode)
     return signals.Signal(
         head_oid=snapshot.head_oid,
         mode=snapshot.mode,
@@ -467,6 +467,7 @@ def pr_signal(snapshot: PRSnapshot, env: Mapping[str, str],
             (stamp, body) for _i, stamp, body, _sha in entries),
         own_head=own_head,
         own_head_since=own_since,
+        own_finished=signals.finished_head((stamp, body) for stamp, body, _sha in said),
         base_ref=snapshot.base_ref,
     )
 
@@ -480,7 +481,7 @@ class OwnComments:
     # forgot its signature has still posted, and so has a human mid-round;
     # either way "No findings" would read wrong beside it.
     comment_ids: FrozenSet[str]
-    # True when the supervisor's comment already names this head, so a repeat
+    # True when the supervisor's comment for this mode already names this head, so a repeat
     # round nobody prompted (gate off, a session rotation) does not post again.
     posted_for_head: bool
     # True when a human has commented since that comment, so the next round
@@ -491,13 +492,15 @@ class OwnComments:
     reply_ids: FrozenSet[str] = frozenset()
 
 
-def own_comments(number: int, env: Mapping[str, str],
+def own_comments(number: int, env: Mapping[str, str], mode: str = "code",
                  run: Callable[..., Any] = subprocess.run):
     """OwnComments for this PR, or None when GitHub could not be read.
 
     The supervisor takes one before a group and one after it: a new id in the
     second means somebody posted. None never reads as "nothing posted"; the
-    caller posts nothing on it.
+    caller posts nothing on it. Only a supervisor comment from a round in `mode`
+    counts as posted: a plan round's would keep a code round from saying it was
+    done, and a restart takes nothing else for it (signals.finished_head).
     """
     fetched = _fetch_activity(number, env, run, ",headRefOid")
     if fetched is None:
@@ -507,7 +510,7 @@ def own_comments(number: int, env: Mapping[str, str],
         return None
     entries = _entries(*fetched)
     said = [(stamp, body) for _i, stamp, body, _sha in entries]
-    spoke = signals.supervisor_spoke(said, head)
+    spoke = signals.supervisor_spoke(said, head, mode)
     return OwnComments(
         head_oid=head,
         comment_ids=frozenset(i for i, *_rest in entries),
@@ -522,7 +525,7 @@ def own_comments(number: int, env: Mapping[str, str],
 
 
 def post_no_findings(number: int, head_oid: str, env: Mapping[str, str],
-                     new: bool = False,
+                     new: bool = False, mode: str = "code",
                      run: Callable[..., Any] = subprocess.run) -> bool:
     """Post the supervisor's comment. True when gh accepted it.
 
@@ -530,7 +533,7 @@ def post_no_findings(number: int, head_oid: str, env: Mapping[str, str],
     """
     body = signals.no_new_findings_body if new else signals.no_findings_body
     argv = ["gh", "pr", "comment", str(number), "-R", env["GITHUB_REPOSITORY"],
-            "--body", body(head_oid)]
+            "--body", body(head_oid, mode)]
     try:
         result = run(argv, capture_output=True, text=True, check=False)
     except OSError as exc:

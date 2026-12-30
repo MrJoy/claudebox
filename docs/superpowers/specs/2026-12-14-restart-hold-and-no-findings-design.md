@@ -51,7 +51,7 @@ findings. Two changes stop it.
   itself: its round began with every earlier reply already posted.
   Anything else reviews the PR, which is today's behavior. So a missing or
   ambiguous record costs one review. A failed lookup (degraded fingerprint)
-  never holds. Since 2026-12-29 the first one doesn't decide anything either:
+  never holds. Since 2026-12-29 a failed one doesn't decide anything either:
   the PR is left for the next poll up to three times, and only a lookup that
   still fails after that reviews it. The record is whatever carries the `-claudebox` marker, which
   anyone can write: a forged or prose mention can hold a PR until its next
@@ -60,7 +60,10 @@ findings. Two changes stop it.
 - **Restart hold, how it lifts.** The hold remembers the fingerprint it was
   taken at. The first poll whose fingerprint differs (new head, new human
   comment, mode change) drops it, and the PR's personas run as on first
-  sight: fresh sessions, round 1. A held PR is never owed by a cut.
+  sight, with fresh sessions. Since 2026-12-29 that is round 1 only when
+  the supervisor hasn't posted on an earlier commit. When it has, they start at
+  round 2 from the commit it covered (`signals.finished_head`), and so do the
+  personas of a PR that moved while the container was down. A held PR is never owed by a cut.
 - **The hold is per PR,** following "claudebox's last comment". A persona a
   usage limit cut before the restart is not run until the PR moves.
 - **"No findings", when it posts.** All of:
@@ -82,7 +85,8 @@ findings. Two changes stop it.
   The restart hold reads both texts the same way. Before this, a round that
   only replied left nothing naming the head, and a reply answered by a second
   clean round left nothing newer than itself, so a restart reviewed both again.
-- **"No findings", what it says.** `No findings at <first 7 of the head>.`,
+- **"No findings", what it says.** `No findings at <first 7 of the head>.`
+  (with ` (plan)` before the period in plan mode, since 2026-12-30),
   a blank line, `-claudebox (Supervisor)`. The head is the one the lookup
   before the group saw. The marker makes the change gate treat it as
   claudebox's own, so it does not trigger another review. A failed post is a

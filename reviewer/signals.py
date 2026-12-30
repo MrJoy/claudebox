@@ -11,7 +11,7 @@ outlives a cycle lives on Supervisor.
 """
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Callable, Dict, Iterable, Mapping, Optional, Tuple
 
@@ -28,7 +28,7 @@ _OFF = ("0", "false", "no", "off")
 # so the change gate reads it as claudebox's own like any persona's finding.
 SUPERVISOR_SIGNATURE = "-claudebox (Supervisor)"
 
-_NO_FINDINGS_RE = re.compile(r"No (?:new )?findings at ([0-9a-f]{7,40})\.")
+_NO_FINDINGS_RE = re.compile(r"No (?:new )?findings at ([0-9a-f]{7,40})(?: \(plan\))?\.")
 
 
 @dataclass(frozen=True)
@@ -54,6 +54,9 @@ class Signal:
     # When claudebox's last word on own_head began (see covered_head). A human
     # comment after it may have had no answer.
     own_head_since: str = field(default="", compare=False)
+    # The newest commit a whole code round is known to have covered (see
+    # finished_head), or "".
+    own_finished: str = field(default="", compare=False)
     # The branch the PR merged into when this was taken. Outside equality because
     # editing the base branch alone does not buy a review.
     base_ref: str = field(default="", compare=False)
@@ -95,6 +98,7 @@ def newest_unsigned(entries: Iterable[Tuple[Optional[str], Optional[str]]]) -> s
 
 def covered_head(
     entries: Iterable[Tuple[Optional[str], Optional[str], Optional[str]]],
+    mode: str = "code",
 ) -> Tuple[str, str]:
     """The commit claudebox last recorded, and when its last word on it began.
 
@@ -133,7 +137,12 @@ def covered_head(
     def same(sha: str) -> bool:
         return sha.startswith(commit) or commit.startswith(sha)
 
-    spoke = supervisor_spoke(((stamp, body) for stamp, body, _sha in entries), commit)
+    said = [(stamp, body) for stamp, body, _sha in entries]
+    spoke = supervisor_spoke(said, commit)
+    if spoke and mode == "code" and not supervisor_spoke(said, commit, "code"):
+        # Only a plan round covered it, and the PR has lost its label since. The
+        # empty time keeps the restart hold off, so the code round happens.
+        return commit, ""
     if spoke:
         return commit, spoke
 
@@ -144,32 +153,68 @@ def covered_head(
     return commit, min([first] + loose)
 
 
-def no_findings_body(head_oid: str) -> str:
+def finished_head(entries: Iterable[Tuple[Optional[str], Optional[str]]]) -> str:
+    """The newest commit a whole code round is known to have covered, or "".
+
+    Entries are (timestamp, body). Only the supervisor's own comment shows that:
+    it goes up after a round in which every persona finished. A persona's
+    comment does not, because a restart or a usage limit can cut a round short
+    after some of them have posted, and one that never got its turn must still
+    read the whole change. A round that ended in findings leaves no proof, so
+    the answer can be an older commit than the last one reviewed.
+    """
+    best = ("", "")
+    for stamp, body in entries:
+        head = no_findings_head(body)
+        if (isinstance(stamp, str) and stamp and head
+                and _text(body) in _supervisor_texts(head, "code")):
+            best = max(best, (stamp, head))
+    return best[1]
+
+
+def _at(head_oid: str, mode: str) -> str:
+    # A plan round says so. A label can turn the PR into a code review later,
+    # and the plan personas have not reviewed it as one (finished_head).
+    return head_oid[:7] + (" (plan)" if mode == "plan" else "")
+
+
+def no_findings_body(head_oid: str, mode: str = "code") -> str:
     """The comment the supervisor posts when a round comes up clean."""
-    return f"No findings at {head_oid[:7]}.\n\n{SUPERVISOR_SIGNATURE}"
+    return f"No findings at {_at(head_oid, mode)}.\n\n{SUPERVISOR_SIGNATURE}"
 
 
-def no_new_findings_body(head_oid: str) -> str:
+def no_new_findings_body(head_oid: str, mode: str = "code") -> str:
     """The comment for a round that answered somebody and found nothing more.
 
     It doesn't say the PR is clean: a reply may stand by its finding.
     """
-    return f"No new findings at {head_oid[:7]}.\n\n{SUPERVISOR_SIGNATURE}"
+    return f"No new findings at {_at(head_oid, mode)}.\n\n{SUPERVISOR_SIGNATURE}"
+
+
+def _supervisor_texts(head_oid: str, *modes: str) -> Tuple[str, ...]:
+    return tuple(body(head_oid, mode) for mode in modes
+                 for body in (no_findings_body, no_new_findings_body))
+
+
+def _text(body: Optional[str]) -> str:
+    return (body or "").replace("\r\n", "\n").strip()
 
 
 def supervisor_spoke(
-    entries: Iterable[Tuple[Optional[str], Optional[str]]], head_oid: str
+    entries: Iterable[Tuple[Optional[str], Optional[str]]], head_oid: str,
+    *modes: str
 ) -> str:
     """When the supervisor last commented on this commit, or "".
+
+    After a round in one of `modes`, or in either when none is given.
 
     Entries are (timestamp, body). It takes the supervisor's exact text, not
     any signed comment that says the words: a persona writing them speaks for
     itself, not for the round.
     """
-    texts = (no_findings_body(head_oid), no_new_findings_body(head_oid))
+    texts = _supervisor_texts(head_oid, *(modes or ("code", "plan")))
     return max((stamp for stamp, body in entries
-                if isinstance(stamp, str) and stamp
-                and (body or "").replace("\r\n", "\n").strip() in texts), default="")
+                if isinstance(stamp, str) and stamp and _text(body) in texts), default="")
 
 
 def no_findings_head(body: Optional[str]) -> str:
@@ -344,14 +389,8 @@ class Tracker:
             # The mode can change without updatedAt reaching us as a new value
             # in the same cycle; keep the cached comment timestamp and take the
             # rest from the snapshot we were just handed.
-            return Signal(
-                head_oid=snapshot.head_oid,
-                mode=snapshot.mode,
-                newest_human=cached.newest_human,
-                own_head=cached.own_head,
-                own_head_since=cached.own_head_since,
-                base_ref=snapshot.base_ref,
-            )
+            return replace(cached, head_oid=snapshot.head_oid, mode=snapshot.mode,
+                           base_ref=snapshot.base_ref)
         result = fetch(snapshot)
         if stamp:
             self.polled[number] = stamp
@@ -361,7 +400,7 @@ class Tracker:
     def forget(self, number: int) -> None:
         """Make the next poll look this PR up again, though it hasn't moved.
 
-        For a failed first lookup. The caller bounds how often, since the cache
+        For a failed lookup. The caller bounds how often, since the cache
         is otherwise what keeps an outage at one lookup per updatedAt change.
         """
         self.polled.pop(number, None)

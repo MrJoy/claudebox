@@ -25,8 +25,8 @@ changes.
 
 - A session idle for `SESSION_MAX_IDLE_SECONDS` (two hours) is replaced. The
   prompt cache was gone for 95% of resumes past two hours, and those 295 passes
-  used 115.6M uncached tokens. A fresh session still has to read what it needs,
-  so the saving is some part of that.
+  used 115.6M uncached tokens. **Off by default under dsh since:** it saves tokens
+  and costs time. See "Time, not tokens".
 - A push that only merges the base, or only rebases, is not reviewed. Replayed
   over the logged pushes, that skips about 20 of them, 80 passes and 12M
   uncached tokens. Another 30 base merges carried conflict fixes and are still
@@ -98,5 +98,32 @@ The per-pass line is `tokens: N uncached in, N cached in, N out`:
 
     docker logs <container> 2>&1 | grep 'tokens:'
 
-How Ollama Cloud weighs cached tokens against a plan's limit is not known, so
-the ranking here leans on uncached input.
+The ranking above leans on uncached input. For an Ollama plan with session and
+weekly limits that is the wrong measure.
+
+## Time, not tokens
+
+Ollama's older plans meter GPU time, which depends on how long requests run; its
+newer ones charge per token. A 429 that names a session or weekly limit means an
+older plan. The nearest thing the logs hold is the time from a request going out
+to its answer ending, in dsh's session files (`step/start` to
+`assistant/message`). It includes any queueing.
+
+Measured on 2026-12-29 over six hours of five containers, against the four days
+above: 132 minutes of it per active hour, up from 48.
+
+| Where it went | Share | Minutes a pass |
+|---|---|---|
+| Reviewed PRs back at round 1 after a restart | 41% | 6.6 |
+| New PRs, round 1 | 36% | 3.5 |
+| claudebox's own PRs, all rounds | 10% | 1.7 |
+| Fresh sessions after two idle hours | 9% | 2.5 |
+| Other later rounds | 3% | 0.3 |
+
+An idle resume, which the fresh sessions replaced, took 0.9 minutes a pass. The
+PRs were also larger, a median of 848 changed lines against 286. For its PR's
+size a round 1 pass still took 20% longer than before. Turning the unused tools
+off is one suspect: tool calls per request fell from 2.43 to 2.21. Nothing here
+proves it.
+
+Judge the candidates above by this measure before trying one on such a plan.

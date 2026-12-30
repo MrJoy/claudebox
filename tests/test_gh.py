@@ -918,6 +918,7 @@ class PRSignalTest(unittest.TestCase):
         got = self._replied_round(spoke)
         self.assertEqual((got.own_head, got.own_head_since), ("abcdef1", spoke[0]))
         self.assertTrue(signals.held_at_launch(got))
+        self.assertEqual(got.own_finished, "abcdef1")
 
     def test_no_new_findings_leaves_the_change_gate_alone(self):
         spoke = ("2026-08-31T09:40:00Z", signals.no_new_findings_body("abcdef1234"))
@@ -1036,6 +1037,26 @@ class OwnCommentsTest(unittest.TestCase):
             {"id": 4, "created_at": "t3", "body": "Why?", "in_reply_to_id": 1}])
         self.assertTrue(got.human_since)
 
+    def test_own_comments_goes_by_the_mode(self):
+        for said, asked, posted in (("plan", "code", False), ("plan", "plan", True),
+                                    ("code", "plan", False), ("code", "code", True)):
+            with self.subTest(said=said, asked=asked):
+                view = {"headRefOid": "abcdef1234", "reviews": [], "comments": [
+                    {"id": "IC_1", "createdAt": "2026-08-31T10:00:00Z",
+                     "body": signals.no_findings_body("abcdef1234", said)}]}
+                got = gh.own_comments(12, self.ENV, asked, run=runner(
+                    Result(0, json.dumps(view)), Result(0, "[]")))
+                self.assertEqual(got.posted_for_head, posted)
+
+    def test_pr_signal_reads_coverage_in_the_prs_mode(self):
+        view = json.dumps({"reviews": [], "comments": [
+            {"id": "IC_1", "createdAt": "2026-08-31T10:00:00Z",
+             "body": signals.no_findings_body("abcdef1234", "plan")}]})
+        for mode, held in (("code", False), ("plan", True)):
+            got = gh.pr_signal(gh.PRSnapshot(12, mode, "abcdef1234", "2026-08-31T12:00:00Z"),
+                               self.ENV, run=runner(Result(0, view), Result(0, "[]")))
+            self.assertEqual(signals.held_at_launch(got), held)
+
     def test_own_comments_takes_only_the_supervisors_word(self):
         got = self._own([("t2", "No findings at abcdef1.\n\n-claudebox (Sage)")])
         self.assertFalse(got.posted_for_head)
@@ -1063,6 +1084,9 @@ class OwnCommentsTest(unittest.TestCase):
         run = runner(Result(0, ""))
         self.assertTrue(gh.post_no_findings(12, "abcdef1234", self.ENV, new=True, run=run))
         self.assertEqual(run.calls[0][-1], signals.no_new_findings_body("abcdef1234"))
+        run = runner(Result(0, ""))
+        gh.post_no_findings(12, "abcdef1234", self.ENV, mode="plan", run=run)
+        self.assertEqual(run.calls[0][-1], signals.no_findings_body("abcdef1234", "plan"))
         self.assertFalse(gh.post_no_findings(
             12, "abcdef1234", self.ENV, run=runner(Result(1, "", "nope"))))
 
