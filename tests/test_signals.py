@@ -447,50 +447,34 @@ class LaunchHoldTest(unittest.TestCase):
         self.assertTrue(self._held(
             seen + [("t4", signals.no_new_findings_body(self.HEAD), "abcdef1")]))
 
-    OLD = "0ld0ld0ld0"
-    PERSONA = "should-fix: x -claudebox (sage)"
-
-    def test_finished_head_needs_more_than_personas_on_one_commit(self):
-        # A restart may have cut that round short.
-        self.assertEqual(signals.finished_head([]), "")
-        self.assertEqual(signals.finished_head([("t1", "Why?", self.HEAD)]), "")
-        self.assertEqual(signals.finished_head([
-            ("t1", self.PERSONA, self.HEAD), ("t2", self.PERSONA, self.HEAD)]), "")
-
-    def test_the_supervisor_shows_a_round_finished(self):
+    def test_only_the_supervisor_shows_a_round_finished(self):
         for body in (signals.no_findings_body, signals.no_new_findings_body):
             self.assertEqual(signals.finished_head([
-                ("t1", self.PERSONA, self.OLD),
-                ("t2", body(self.HEAD), self.HEAD[:7])]), self.HEAD[:7])
+                ("t1", "should-fix: x -claudebox (sage)"),
+                ("t2", body(self.HEAD).replace("\n", "\r\n"))]), self.HEAD[:7])
+        # A restart or a limit may have cut a round with any of these short.
+        for body in ("should-fix: x -claudebox (sage)", "Why?", None,
+                     "No findings at abcdef1.\n\n-claudebox (Sage)",
+                     "> No findings at abcdef1.\n\nSure? -claudebox (Supervisor)"):
+            self.assertEqual(signals.finished_head([("t1", body)]), "")
+        self.assertEqual(signals.finished_head([]), "")
 
-    def test_a_persona_saying_no_findings_shows_nothing(self):
+    def test_the_newest_finished_round_counts(self):
         self.assertEqual(signals.finished_head([
-            ("t1", "No findings at abcdef1.\n\n-claudebox (Sage)", self.HEAD[:7])]), "")
+            ("t3", signals.no_new_findings_body("ccccccc")),
+            ("t4", "should-fix: x -claudebox (sage)"),
+            ("t1", signals.no_findings_body("ddddddd"))]), "ccccccc")
 
-    def test_a_round_on_a_later_commit_shows_the_one_before_finished(self):
-        self.assertEqual(signals.finished_head([
-            ("t3", self.PERSONA, self.HEAD),
-            ("t1", signals.no_findings_body("fffffff"), "fffffff"),
-            ("t2", self.PERSONA, self.OLD)]), self.OLD)
-
-    def test_a_human_on_a_later_commit_shows_nothing(self):
-        # Their inline comment names a commit too. It is no round.
-        self.assertEqual(signals.finished_head([
-            ("t1", self.PERSONA, self.OLD), ("t2", "Better?", self.HEAD)]), "")
-
-    def test_a_reply_in_an_old_thread_does_not_finish_the_newest_round(self):
-        # It names the old commit after the new one was named. By newest
-        # mention, the new commit would look like the one before.
-        self.assertEqual(signals.finished_head([
-            ("t1", self.PERSONA, self.OLD),
-            ("t2", self.PERSONA, self.HEAD),
-            ("t3", "Agreed. -claudebox (sage)", self.OLD)]), self.OLD)
-
-    def test_a_short_and_a_full_spelling_are_one_commit(self):
-        # Two commits here would show the first of them finished.
-        self.assertEqual(signals.finished_head([
-            ("t1", "No findings at abcdef1. -claudebox (Sage)", self.HEAD[:7]),
-            ("t2", self.PERSONA, self.HEAD)]), "")
+    def test_a_plan_round_is_not_a_code_round(self):
+        # Its label may be gone by the restart, and the code personas have not
+        # read a line of it.
+        for body in (signals.no_findings_body, signals.no_new_findings_body):
+            text = body(self.HEAD, "plan")
+            self.assertIn("at abcdef1 (plan).", text)
+            self.assertEqual(signals.finished_head([("t2", text)]), "")
+            # It still says the head was covered, for the hold.
+            self.assertEqual(signals.no_findings_head(text), "abcdef1")
+            self.assertEqual(signals.supervisor_spoke([("t2", text)], self.HEAD), "t2")
 
     def test_no_findings_on_an_older_commit_answers_nothing_here(self):
         # After the reply, so taking it as the bound would hold the PR.

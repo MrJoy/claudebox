@@ -254,7 +254,8 @@ overrides. Three things are deliberate:
   findings" (below), founder ruling 2026-12-14; until then it posted nothing.
 
 **"No findings".** When a PR's personas all finish a round and none of them
-posted, the supervisor posts `No findings at <head[:7]>.`, signed
+posted, the supervisor posts `No findings at <head[:7]>.` (`<head[:7]> (plan).` in
+plan mode), signed
 `-claudebox (Supervisor)` (`signals.no_findings_body`). A clean PR would
 otherwise carry no claudebox comment, and the restart hold below would have
 nothing to go on. `Supervisor._before_round` reads claudebox's own comment ids
@@ -423,20 +424,25 @@ there is no fingerprint and nothing holds.
 die with the container, so a PR that had moved used to get round 1, the whole
 change, from every persona again: 41% of the model time measured on 2026-12-29,
 at 6.6 minutes a pass where a resumed one took 0.6. At first sight, held or not,
-`Decider._recall` now seeds `rounds` and `reviewed` when `Signal.own_finished`
-names a commit, so the personas start at round 2 with `round_stanza`'s `since`.
-The sessions are still new. `signals.finished_head` decides the commit, and it is
-stricter than `covered_head`: a round the restart cut short leaves findings on
-its commit too, and a persona that never got its turn needs the whole change. So
-the newest commit counts only when the supervisor has spoken on it, and
-otherwise it is the one before, since a round on a later commit starts only after
-the one before it ended. Commits are ordered by their first mention, because a
-reply in an old thread names the old commit again. With one commit and no word
-from the supervisor there is no proof, and the PR gets round 1. It is per PR like
-the hold, so a persona the operator added while the container was down, or one
-that two restarts in a row cut off, starts at round 2 as well. Plan mode always
-starts over: nothing on GitHub says which mode a comment was made in, and a
-plan's rounds count toward `PLAN_MAX_ROUNDS`.
+`Decider._recall` now sets `rounds` to 1 and `recalled` to the commit in
+`Signal.own_finished`, so the personas start at round 2 with `round_stanza`'s
+`since`. The sessions are still new. `signals.finished_head` decides the commit,
+and it takes the supervisor's own comment and nothing else, because that goes up
+only after a round every persona finished. It is stricter than `covered_head`: a
+persona's comment proves nothing about its siblings, since a restart or a usage
+limit can cut a round short after some have posted, and one that never got its
+turn must read the whole change. "The commit before the newest one must be
+finished" looks like a second proof and is not. Two limits in a row, a reply in an
+old thread, and the 100-comment window each break it (PR #40's first review).
+With no such comment the PR gets round 1. On 15 PRs from a real restart the strict
+rule covered 9 of the 10 that ran, the same 9 as the looser one.
+`recalled` must stay apart from `reviewed`. A limit leaves a pair with a session
+and no finished pass, and the gate reads a session plus a matching `reviewed` as
+done. A persona the operator added while the container was down starts at round 2
+as well; it is per PR like the hold. Plan mode always starts over, since a plan's
+rounds count toward `PLAN_MAX_ROUNDS`, and a plan round's comment says
+`(plan)`, so it can't pass for a code round once the label is gone. Plan comments
+from before 2026-12-30 don't say it.
 
 **A failed lookup is not a change to the PR.** It can't answer the restart hold,
 and reviewing on one cost two rounds, for the failure and for the recovery: 16
@@ -462,8 +468,7 @@ know it exists.
 
 `owed` is the first line of defense against a review going missing, not the
 guarantee — `Supervisor.reviewed` is. `reviewed` is written only on a
-successful pass (and once at first sight, for a pair with no session, which runs
-whatever it says), so whenever `owed` itself is lost (a settling PR reconsidered
+successful pass, so whenever `owed` itself is lost (a settling PR reconsidered
 from scratch, a transient enumeration failure, a PR closed and reopened) the
 pair's fingerprint in `reviewed` is simply stale, and a stale fingerprint
 differs from the current one, so `_gate_holds` says no and the pair runs

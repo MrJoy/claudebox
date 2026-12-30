@@ -103,11 +103,12 @@ class SurvivesTest(Case):
         a.held[7] = sig(NEXT, own_head=NEXT, own_head_since="t", own_finished=HEAD[:7])
         a.seen.add(7)
         a.owed = {SG}
+        a.recalled[Pair(7, "code", "sage")] = HEAD[:7]
         a.cut_group = (12, "code")
         a.checkpoint()
         b = self.container()
-        for name in ("sessions", "session_used", "passes_done", "rounds", "reviewed", "held",
-                     "seen", "owed", "cut_group"):
+        for name in ("sessions", "session_used", "passes_done", "rounds", "reviewed", "recalled",
+                     "held", "seen", "owed", "cut_group"):
             self.assertEqual(getattr(b, name), getattr(a, name), name)
         # Equality skips the comment fields.
         self.assertEqual(repr(b.held[7]), repr(a.held[7]))
@@ -162,7 +163,8 @@ class LostTest(Case):
     """A session and its fingerprint survive together or not at all."""
 
     def assertForgotten(self, store):
-        for name in ("sessions", "session_used", "passes_done", "rounds", "reviewed"):
+        for name in ("sessions", "session_used", "passes_done", "rounds", "reviewed",
+                     "recalled"):
             self.assertNotIn(RT, getattr(store, name), name)
         # First sight again, for the restart hold and the recall.
         self.assertNotIn(12, store.seen)
@@ -308,7 +310,8 @@ class RefusedTest(Case):
             pair(pr=0), pair(pr=True), pair(pr="12"), pair(mode="other"), pair(persona=""),
             pair(persona="a\nb"), pair(session="../x"), pair(session=5), pair(session_used=-1),
             pair(session_used="now"), pair(passes=1.5), pair(rounds=-1), pair(rounds=None),
-            pair(extra=1), pair(reviewed="x"), pair(reviewed={}),
+            pair(extra=1), pair(reviewed="x"), pair(reviewed={}), pair(recalled="HEAD"),
+            pair(recalled=""), pair(recalled=7),
             lambda d: d["pairs"][0]["reviewed"].update(head_oid="HEAD"),
             lambda d: d["pairs"][0]["reviewed"].update(mode="x"),
             lambda d: d["pairs"][0]["reviewed"].update(own_finished="--all"),

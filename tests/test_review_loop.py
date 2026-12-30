@@ -1787,7 +1787,7 @@ class CycleGateTest(MainLoopCase):
             own_finished="0ldc0mm1t"))
         self.assertEqual(reviewed, [12])
         self.assertIn("claudebox finished a round at 0ldc0mm before this start", log)
-        self.assertNotIn("first review", log)
+        self.assertIn("PR #12 [code]: first review since the restart.", log)
 
     def test_main_with_the_gate_off_never_holds(self):
         snap = gh.PRSnapshot(12, "code", "abcdef1234", self._snap().updated_at)
@@ -1957,12 +1957,15 @@ class LookupRetryTest(MainLoopCase):
         self.assertNotIn("reviewing it without knowing", log)
 
     def test_a_long_outage_says_so_once(self):
-        _, reviewed, log = self._polls(
-            ["new"] + [None] * (self.RETRIES + 3), snaps=[self._covered()])
-        self.assertEqual(reviewed, [12])
+        said = "reviewing it without knowing what was said"
+        answers = ["new"] + [None] * (self.RETRIES + 3)
+        _, reviewed, log = self._polls(answers, snaps=self._moving(len(answers)))
+        # Its own review, then one per change once the retries are gone.
+        self.assertEqual(reviewed, [12] * 4)
+        self.assertEqual(log.count(said), 1)
         _, reviewed, log = self._polls([None] * (self.RETRIES + 3))
         self.assertEqual(reviewed, [12])
-        self.assertEqual(log.count("reviewing it without knowing what was said"), 1)
+        self.assertEqual(log.count(said), 1)
 
     def test_no_update_time_is_reviewed_at_once_as_before(self):
         # Nothing bounds its reviews to one per change, retries or not.
@@ -3163,8 +3166,9 @@ class NoFindingsTest(unittest.TestCase):
             self.lookups.append(pr)
             return queue.pop(0) if queue else None
 
-        def post(pr, head, new):
-            self.posts.append((pr, head, "new" if new else "clean"))
+        def post(pr, head, new, mode):
+            self.posts.append((pr, head, "new" if new else "clean")
+                              + ((mode,) if mode != "code" else ()))
             return post_ok
         return dict(own_comments=own_comments, post_no_findings=post)
 
@@ -3179,6 +3183,12 @@ class NoFindingsTest(unittest.TestCase):
         _, log = self.cycle(s)
         self.assertEqual(self.posts, [(12, "abcdef1234", "clean")])
         self.assertIn("PR #12: no findings; posted the supervisor's comment.", log)
+
+    def test_a_plan_round_is_posted_as_one(self):
+        s = supervisor([ok()], personas={"plan": ["red_team"]},
+                       **self.wire(self.BEFORE, self.BEFORE))
+        self.cycle(s, s.build_groups([(12, "plan")]))
+        self.assertEqual(self.posts, [(12, "abcdef1234", "clean", "plan")])
 
     def test_no_post_when_a_persona_posted(self):
         after = gh.OwnComments("abcdef1234", frozenset({"c:1", "i:9"}), False)
@@ -3311,7 +3321,7 @@ class NoFindingsTest(unittest.TestCase):
             **self.wire(self.BEFORE, self.BEFORE))
         s.rounds[Pair(12, "plan", "sage")] = 1
         self.cycle(s, s.build_groups([(12, "plan")]))
-        self.assertEqual(self.posts, [(12, "abcdef1234", "clean")])
+        self.assertEqual(self.posts, [(12, "abcdef1234", "clean", "plan")])
 
     def test_without_the_callables_nothing_is_looked_up(self):
         s = supervisor([ok(), ok("S2")])
@@ -3624,6 +3634,21 @@ class RecallTest(unittest.TestCase):
         self.assertIn(f"up to commit {self.X}", self._line()[0])
         self.assertEqual(len(self.sup.pairs_to_run(self.sup.build_groups([(12, "code")])[0],
                                                    self.sig)), 2)
+
+    def test_a_pass_a_limit_cut_still_counts_as_unread(self):
+        # It leaves a session and no finished pass. Were the recalled commit
+        # kept as a review, the gate would call the pair done once the cycle
+        # that lost its debt was over.
+        s = supervisor([limited("S1")], personas={"code": ["red_team"]})
+        sig = signals.Signal(self.HEAD, "code", "t9", own_finished=self.HEAD)
+        s.note_signal(12, sig)
+        pair, groups = Pair(12, "code", "red_team"), s.build_groups([(12, "code")])
+        with contextlib.redirect_stdout(io.StringIO()):
+            s.run_cycle(groups, {12: sig})
+        self.assertIn(pair, s.sessions)
+        s.owed.clear()
+        self.assertEqual(s.pairs_to_run(groups[0], sig), [pair])
+        self.assertNotIn(pair, s.reviewed)
 
     def test_no_finished_round_is_a_full_review(self):
         self.assertEqual(self._line(finished=""), [prompts.round_stanza("code", 1)] * 2)

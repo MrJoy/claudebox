@@ -437,7 +437,7 @@ class Supervisor:
         plan_max_rounds: int = 0,
         agent: str = "claude",
         own_comments: Optional[Callable[[int], Optional["gh.OwnComments"]]] = None,
-        post_no_findings: Optional[Callable[[int, str, bool], bool]] = None,
+        post_no_findings: Optional[Callable[[int, str, bool, str], bool]] = None,
         session_max_idle: int = 0,
         clock: Callable[[], float] = time.time,
         state: Optional[StateStore] = None,
@@ -758,6 +758,8 @@ class Supervisor:
                     (self.reviewed[p] for p in to_run if p in self.reviewed), None
                 )
                 reason = signals_mod.change_reason(prior, signal) or "no session"
+                if prior is None and any(p in self.state.recalled for p in to_run):
+                    reason = "first review since the restart"
                 log(f"PR #{group.pr} [{group.mode}]: {reason}.")
             for pair in to_run:
                 self.decider.rotate_if_idle(pair)
@@ -801,7 +803,7 @@ class Supervisor:
             if before is not None and all(
                 results.get(p) is not None and results[p].rc == 0 for p in to_run
             ):
-                self._report_clean(group.pr, before)
+                self._report_clean(group, before)
 
             # Evaluated at the barrier rather than per pass. A success anywhere
             # in the group resets it: the provider is alive.
@@ -868,7 +870,7 @@ class Supervisor:
                 "review; it gets no \"No findings\" comment this round.")
         return before
 
-    def _report_clean(self, pr: int, before) -> None:
+    def _report_clean(self, group: Group, before) -> None:
         """Post "No findings", or "No new findings", when the round had none.
 
         Compared on GitHub rather than read off the passes: a persona that ran
@@ -884,6 +886,7 @@ class Supervisor:
         wording whenever something was said before: a reply may stand by its
         finding, and the comment must not call that clean.
         """
+        pr = group.pr
         after = self.own_comments(pr)
         if after is None:
             log(f"WARN: could not read PR #{pr}'s comments after its review; "
@@ -895,7 +898,7 @@ class Supervisor:
         if before.posted_for_head and not before.human_since:
             return
         new = bool(posted) or before.posted_for_head
-        if self.post_no_findings(pr, before.head_oid, new):
+        if self.post_no_findings(pr, before.head_oid, new, group.mode):
             log(f"PR #{pr}: no {'new ' if new else ''}findings; "
                 "posted the supervisor's comment.")
         else:
@@ -1147,8 +1150,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         # subprocess.run is looked up per call, not bound here, so a test
         # that stubs it reaches these too.
         own_comments=lambda n: gh.own_comments(n, env, run=subprocess.run),
-        post_no_findings=lambda n, head, new: gh.post_no_findings(
-            n, head, env, new, run=subprocess.run),
+        post_no_findings=lambda n, head, new, mode: gh.post_no_findings(
+            n, head, env, new, mode, run=subprocess.run),
         session_max_idle=session_max_idle,
         state=state,
     )

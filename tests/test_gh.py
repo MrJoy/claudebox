@@ -1064,6 +1064,9 @@ class OwnCommentsTest(unittest.TestCase):
         run = runner(Result(0, ""))
         self.assertTrue(gh.post_no_findings(12, "abcdef1234", self.ENV, new=True, run=run))
         self.assertEqual(run.calls[0][-1], signals.no_new_findings_body("abcdef1234"))
+        run = runner(Result(0, ""))
+        gh.post_no_findings(12, "abcdef1234", self.ENV, mode="plan", run=run)
+        self.assertEqual(run.calls[0][-1], signals.no_findings_body("abcdef1234", "plan"))
         self.assertFalse(gh.post_no_findings(
             12, "abcdef1234", self.ENV, run=runner(Result(1, "", "nope"))))
 

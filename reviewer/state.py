@@ -74,6 +74,14 @@ class StateStore(ABC):
 
     @property
     @abstractmethod
+    def recalled(self) -> MutableMapping[Pair, str]:
+        """The commit an earlier process finished a round at, read off GitHub.
+
+        Only tells a pair with nothing in `reviewed` where to start reading.
+        """
+
+    @property
+    @abstractmethod
     def held(self) -> MutableMapping[int, "signals_mod.Signal"]:
         """PRs held at first sight, and the fingerprint each was held at.
 
@@ -140,6 +148,7 @@ class MemoryStateStore(StateStore):
         self._passes_done: Dict[Pair, int] = {}
         self._rounds: Dict[Pair, int] = {}
         self._reviewed: Dict[Pair, signals_mod.Signal] = {}
+        self._recalled: Dict[Pair, str] = {}
         self._held: Dict[int, signals_mod.Signal] = {}
         self._seen: Set[int] = set()
         self._failed_lookups: Dict[int, int] = {}
@@ -165,6 +174,10 @@ class MemoryStateStore(StateStore):
     @property
     def reviewed(self) -> Dict[Pair, "signals_mod.Signal"]:
         return self._reviewed
+
+    @property
+    def recalled(self) -> Dict[Pair, str]:
+        return self._recalled
 
     @property
     def held(self) -> Dict[int, "signals_mod.Signal"]:

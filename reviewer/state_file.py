@@ -47,6 +47,7 @@ _SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 _NAME = re.compile(r"[^\x00-\x1f\x7f]{1,255}")
 _BRANCH = re.compile(r"[^\x00-\x1f\x7f]{0,1000}")
 _OID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_COMMIT = re.compile(r"[0-9a-f]{7,64}")
 _SHORT_OID = re.compile(r"(?:[0-9a-f]{7,64})?")
 _STAMP = re.compile(r"[ -~]{0,200}")
 _HASH = re.compile(r"[0-9a-f]{64}")
@@ -292,7 +293,8 @@ def _pair_in(pr: Any, mode: Any, persona: Any) -> Pair:
 
 
 _TOP = ("version", "identity", "personas", "started_at", "pairs", "prs", "owed", "cut_group")
-_PAIR = ("pr", "mode", "persona", "session", "session_used", "passes", "rounds", "reviewed")
+_PAIR = ("pr", "mode", "persona", "session", "session_used", "passes", "rounds", "reviewed",
+         "recalled")
 _PR = ("pr", "seen", "held", "last")
 
 
@@ -417,13 +419,17 @@ class FileStateStore(MemoryStateStore):
                 self.sessions[pair] = _text(row["session"], _SESSION_ID, "a session id")
             if row["session_used"] is not None:
                 self.session_used[pair] = _time(row["session_used"], "a session's time")
-            self.passes_done[pair] = _count(row["passes"], "a pass count")
+            passes = _count(row["passes"], "a pass count")
+            if passes:
+                self.passes_done[pair] = passes
             rounds = _count(row["rounds"], "a round count")
             if rounds:
                 self.rounds[pair] = rounds
             reviewed = _signal_in(row["reviewed"], "a fingerprint")
             if reviewed is not None:
                 self.reviewed[pair] = reviewed
+            if row["recalled"] is not None:
+                self.recalled[pair] = _text(row["recalled"], _COMMIT, "a recalled commit")
         for row in _list(data["prs"], "its PRs"):
             _keys(row, _PR, "a PR")
             number = _count(row["pr"], "a PR number", 1)
@@ -506,11 +512,11 @@ class FileStateStore(MemoryStateStore):
 
     def _pairs(self) -> Set[Pair]:
         return (set(self.sessions) | set(self.session_used) | set(self.passes_done)
-                | set(self.rounds) | set(self.reviewed))
+                | set(self.rounds) | set(self.reviewed) | set(self.recalled))
 
     def _drop(self, pair: Pair) -> None:
         for records in (self.sessions, self.session_used, self.passes_done, self.rounds,
-                        self.reviewed):
+                        self.reviewed, self.recalled):
             records.pop(pair, None)
 
     def _unsee(self, number: int) -> None:
@@ -544,7 +550,7 @@ class FileStateStore(MemoryStateStore):
             {"pr": p.pr, "mode": p.mode, "persona": p.persona,
              "session": self._session_out(p), "session_used": self.session_used.get(p),
              "passes": self.passes_done.get(p, 0), "rounds": self.rounds.get(p, 0),
-             "reviewed": _signal_out(self.reviewed.get(p))}
+             "reviewed": _signal_out(self.reviewed.get(p)), "recalled": self.recalled.get(p)}
             for p in sorted(self._pairs())]
         numbers = self.seen | set(self.held) | set(self._last)
         now = float(int(self.clock() // 3600) * 3600)

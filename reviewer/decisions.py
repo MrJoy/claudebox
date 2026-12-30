@@ -110,7 +110,7 @@ class Decider:
         since = ""
         if self.state.sessions.get(pair) is None:
             last = self.state.reviewed.get(pair)
-            since = last.head_oid if last is not None else ""
+            since = last.head_oid if last is not None else self.state.recalled.get(pair, "")
         return prompts_mod.round_stanza(pair.mode, self.round_for(pair), since)
 
     def pairs_to_run(
@@ -272,22 +272,24 @@ class Decider:
         When GitHub shows that a round finished, the personas start at round 2
         instead, told the commit it covered. The session is still new.
 
-        Code mode only: nothing on GitHub says which mode a comment was made in,
-        and a plan's rounds count toward PLAN_MAX_ROUNDS.
+        The commit does not go in `reviewed`, which says a pass finished here.
+        A usage limit can leave a pair with a session and no finished pass, and
+        the gate would take the two together for a review.
+
+        Code mode only: a plan's rounds count toward PLAN_MAX_ROUNDS.
         """
         if signal is None or signal.mode != "code" or not signal.own_finished:
             return False
-        covered = replace(signal, head_oid=signal.own_finished)
-        recalled = False
+        found = False
         for persona in self.personas.get(signal.mode, []):
             pair = Pair(pr, signal.mode, persona)
             # A store that survives restarts may know this pair better.
             if pair in self.state.rounds or pair in self.state.sessions:
                 continue
             self.state.rounds[pair] = 1
-            self.state.reviewed[pair] = covered
-            recalled = True
-        return recalled
+            self.state.recalled[pair] = signal.own_finished
+            found = True
+        return found
 
     def defer_failed_lookup(self, pr: int) -> Tuple[bool, Optional[str]]:
         """Whether to leave a PR whose comment lookup just failed for the next

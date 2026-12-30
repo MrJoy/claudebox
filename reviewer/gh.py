@@ -467,7 +467,7 @@ def pr_signal(snapshot: PRSnapshot, env: Mapping[str, str],
             (stamp, body) for _i, stamp, body, _sha in entries),
         own_head=own_head,
         own_head_since=own_since,
-        own_finished=signals.finished_head(said),
+        own_finished=signals.finished_head((stamp, body) for stamp, body, _sha in said),
         base_ref=snapshot.base_ref,
     )
 
@@ -523,7 +523,7 @@ def own_comments(number: int, env: Mapping[str, str],
 
 
 def post_no_findings(number: int, head_oid: str, env: Mapping[str, str],
-                     new: bool = False,
+                     new: bool = False, mode: str = "code",
                      run: Callable[..., Any] = subprocess.run) -> bool:
     """Post the supervisor's comment. True when gh accepted it.
 
@@ -531,7 +531,7 @@ def post_no_findings(number: int, head_oid: str, env: Mapping[str, str],
     """
     body = signals.no_new_findings_body if new else signals.no_findings_body
     argv = ["gh", "pr", "comment", str(number), "-R", env["GITHUB_REPOSITORY"],
-            "--body", body(head_oid)]
+            "--body", body(head_oid, mode)]
     try:
         result = run(argv, capture_output=True, text=True, check=False)
     except OSError as exc:

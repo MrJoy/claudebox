@@ -29,7 +29,7 @@ One directory per container name and agent, mounted read-write at
     state.json.rejected  the last file that was refused, for a look
 
 The records are kept together: sessions, session_used, passes_done, rounds,
-reviewed, held, seen, owed, cut_group, plus the moment `PR_NEW` counts from.
+reviewed, recalled, held, seen, owed, cut_group, plus the moment `PR_NEW` counts from.
 `Tracker` and `failed_lookups` stay in memory. The first cycle looks every PR up
 again.
 
