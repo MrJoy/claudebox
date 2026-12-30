@@ -39,7 +39,14 @@ REAL_PYTHON3="$(command -v python3 || true)"
 [ -n "$REAL_PYTHON3" ] || { printf 'ERROR: python3 is required (the review supervisor is Python).\n' >&2; exit 1; }
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+# The process group of the run in progress, if any. Emptied by stop_run.
+RUN_PID=""
+stop_run() {
+  [ -n "$RUN_PID" ] || return 0
+  kill -9 -- "-$RUN_PID" 2>/dev/null
+  RUN_PID=""
+}
+trap 'stop_run; rm -rf "$WORK"' EXIT
 BIN="$WORK/bin"; mkdir -p "$BIN"
 
 # gh answers PR label queries (mode routing reads them) and otherwise only needs
@@ -115,8 +122,9 @@ printf '#!/bin/sh\nexit 0\n' >"$BIN/sleep"
 # It also records whether it inherited VOYAGE_API_KEY, which belongs to kin-mcp
 # alone and must be gone from the environment before either helper starts, and
 # which upstream credentials it was handed: the translator is the one process
-# that is supposed to hold them.
-printf '#!/bin/sh\nprintf "%%s voyage=%%s cf=%%s openai=%%s" "$*" "${VOYAGE_API_KEY-<unset>}" "${CLOUDFLARE_API_TOKEN-<unset>}" "${OPENAI_API_KEY-<unset>}" >"$HOME/litellm-argv"\nexec tail -f /dev/null\n' >"$BIN/litellm"
+# that is supposed to hold them. Both helper stubs also note their pid, so a
+# case can check that neither outlives its run.
+printf '#!/bin/sh\nprintf "%%s voyage=%%s cf=%%s openai=%%s" "$*" "${VOYAGE_API_KEY-<unset>}" "${CLOUDFLARE_API_TOKEN-<unset>}" "${OPENAI_API_KEY-<unset>}" >"$HOME/litellm-argv"\necho $$ >>"$HOME/helper-pids"\nexec tail -f /dev/null\n' >"$BIN/litellm"
 printf '#!/bin/sh\nexit 0\n' >"$BIN/curl"
 
 # python3 has two callers now, and only one of them may be stubbed. The
@@ -136,6 +144,7 @@ cat >"$BIN/python3" <<'STUB'
 case "$1" in
   *workersai-shim.py)
     printf '%s upstream=%s port=%s voyage=%s cf=%s' "$*" "$SHIM_UPSTREAM_URL" "$SHIM_PORT" "${VOYAGE_API_KEY-<unset>}" "${CLOUDFLARE_API_TOKEN-<unset>}" >"$HOME/shim-argv"
+    echo $$ >>"$HOME/helper-pids"
     exec tail -f /dev/null ;;
   */reviewer/review_loop.py)
     shift; exec "$REAL_PYTHON3" "$REVIEWER_MAIN" "$@" ;;
@@ -273,6 +282,14 @@ run_entrypoint() {
   # captures per invocation. KINDEX_SRC names a path that never exists, so a
   # host with a store at the default /kindex-src cannot switch kindex on for
   # a case that did not ask for it; the kindex cases pass their own.
+  #
+  # `set -m` puts the run in a process group of its own, so stop_run can end
+  # everything it started. The entrypoint cannot do that itself: it finishes in
+  # an exec, which drops the EXIT trap that stops the translator and the
+  # normalizer. In the container they die with PID 1. Here they were left
+  # running, two for every case that uses the translator. stdin is /dev/null
+  # because a background group that reads the terminal is stopped, not refused.
+  set -m
   env -i PATH="$BIN:$PATH" HOME="$HOME_DIR" \
     ALLOW_UNHARDENED=1 \
     GITHUB_TOKEN=x GITHUB_REPOSITORY=owner/repo PR_IDS=1 \
@@ -281,8 +298,11 @@ run_entrypoint() {
     REAL_PYTHON3="$REAL_PYTHON3" REVIEWER_MAIN="$SCRIPT_DIR/reviewer/review_loop.py" \
     PERSONA_DIR="$SCRIPT_DIR/personas" PERSONAS=red_team \
     KINDEX_SRC="$HOME_DIR/nonexistent" \
-    "$@" "$BASH_BIN" "$ENTRYPOINT" >"$OUT" 2>&1 &
-  watchdog_wait $!
+    "$@" "$BASH_BIN" "$ENTRYPOINT" </dev/null >"$OUT" 2>&1 &
+  RUN_PID=$!
+  set +m
+  watchdog_wait "$RUN_PID"
+  stop_run
 }
 
 ok()   { PASS=$((PASS + 1)); printf 'ok   %s\n' "$1"; }
@@ -900,6 +920,28 @@ PRESEED_WORK=0 wires "seed: falls back to the mount point itself for a bare repo
 PRESEED_WORK=0 wires "seed: falls back to a network clone when nothing is mounted" \
   PROVIDER=ollama OLLAMA_API_KEY=k REPO_PATH=/nonexistent \
   -- "LOG:cloning owner/repo over the network"
+
+# --- Cleanup -----------------------------------------------------------------
+# The translator and the normalizer must be gone once their run is. A killed
+# process can linger until init reaps it, so give it two seconds.
+label="cleanup: the translator and the normalizer end with their run"
+if selected "$label"; then
+  run_entrypoint "$label" PROVIDER=workersai CLOUDFLARE_ACCOUNT_ID=acct CLOUDFLARE_API_TOKEN=t
+  started=0; alive=""
+  while read -r pid; do
+    started=$((started + 1)); tries=0
+    while kill -0 "$pid" 2>/dev/null && [ "$tries" -lt 20 ]; do tries=$((tries + 1)); sleep 0.1; done
+    kill -0 "$pid" 2>/dev/null && alive="$alive $pid"
+  done < <(cat "$HOME_DIR/helper-pids" 2>/dev/null)
+  if [ "$started" -ne 2 ]; then
+    bad "$label" "expected 2 helpers to start, saw $started"
+  elif [ -n "$alive" ]; then
+    kill -9 $alive 2>/dev/null
+    bad "$label" "still running after the run ended:$alive"
+  else
+    ok "$label"
+  fi
+fi
 
 # --- Result -----------------------------------------------------------------
 printf '\n%d passed, %d failed' "$PASS" "$FAIL"
