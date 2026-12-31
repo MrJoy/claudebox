@@ -87,7 +87,7 @@ def mcp_failure_line(text: str) -> str:
 
 def build_argv(
     session_id: Optional[str], model: str, persona_prompt: str, prompt: str,
-    mcp_args: Sequence[str] = (),
+    mcp_args: Sequence[str] = (), effort: str = "",
 ) -> List[str]:
     """The codex invocation, fresh or resumed.
 
@@ -116,6 +116,7 @@ def build_argv(
         "-c", "developer_instructions=" + toml_string(persona_prompt),
         "-c", "check_for_update_on_startup=false",
         *TOOLS_OFF,
+        *(("-c", "model_reasoning_effort=" + toml_string(effort)) if effort else ()),
         *mcp_args,
         "--",
     ]
@@ -212,9 +213,10 @@ def run_pass(
     model: str,
     cwd: str,
     mcp_args: Sequence[str] = (),
+    effort: str = "",
     popen: Callable[..., Any] = subprocess.Popen,
 ) -> passes.PassResult:
-    argv = build_argv(session_id, model, persona_prompt, prompt, mcp_args)
+    argv = build_argv(session_id, model, persona_prompt, prompt, mcp_args, effort)
     recovered = session_id
     errors: List[str] = []
     turn_failed = False

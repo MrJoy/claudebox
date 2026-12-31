@@ -34,7 +34,8 @@ SPACED="$WORK/Application Support/kindex"; mkdir -p "$SPACED"; : >"$SPACED/kinde
 EMPTY="$WORK/empty-store"; mkdir -p "$EMPTY"
 RELSTORE="relstore"; mkdir -p "$REPO/$RELSTORE"; : >"$REPO/$RELSTORE/kindex.db"
 HOMESTORE="$WORK/homekindex"; mkdir -p "$HOMESTORE"; : >"$HOMESTORE/kindex.db"
-ENVF="$WORK/env"; : >"$ENVF"
+# Names the repo, so only the cases about inferring one depend on a remote.
+ENVF="$WORK/env"; echo GITHUB_REPOSITORY=o/r >"$ENVF"
 BASE_PATH="/usr/bin:/bin:/usr/sbin:/sbin"
 
 PASS=0; FAIL=0; FAILED=""
@@ -533,7 +534,7 @@ fi
 
 L="codex: AGENT=codex in the env file mounts the volume without -e"
 if selected "$L"; then
-  CODEX_ENVF="$WORK/env-codex"; printf 'AGENT=codex\n' >"$CODEX_ENVF"
+  CODEX_ENVF="$WORK/env-codex"; printf 'GITHUB_REPOSITORY=o/r\nAGENT=codex\n' >"$CODEX_ENVF"
   launch "$L" 0 -- -- run --repo "$REPO" --name cb --env-file "$CODEX_ENVF" --no-restart
   expect "$L" 0 -- "$CODEX_VOL" "!-e AGENT="
 fi
@@ -549,7 +550,7 @@ L="codex: the PID limit defaults to 2048 under codex and 512 otherwise"
 if selected "$L"; then
   launch "$L" 0 -- -- "${RUN[@]}" --agent codex
   expect "$L (flag)" 0 -- "--pids-limit 2048"
-  PIDS_ENVF="$WORK/env-codex-pids"; printf 'AGENT=codex\n' >"$PIDS_ENVF"
+  PIDS_ENVF="$WORK/env-codex-pids"; printf 'GITHUB_REPOSITORY=o/r\nAGENT=codex\n' >"$PIDS_ENVF"
   launch "$L" 0 -- -- run --repo "$REPO" --name cb --env-file "$PIDS_ENVF" --no-restart
   expect "$L (env file)" 0 -- "--pids-limit 2048"
   launch "$L" 0 -- -- "${RUN[@]}"
@@ -628,8 +629,9 @@ for_real() {
   cat "$WORK/docker.log" >>"$WORK/out"
 }
 PREPO="$WORK/persist-repo"; mkdir -p "$PREPO/.git"
-# env_with NAME LINE... : an env file with those lines, at $WORK/NAME.
-env_with() { local f="$WORK/$1"; shift; printf '%s\n' "$@" >"$f"; }
+# env_with NAME LINE... : an env file with those lines, at $WORK/NAME. It names a
+# repo first; a line that names another wins, as it does for docker.
+env_with() { local f="$WORK/$1"; shift; printf '%s\n' GITHUB_REPOSITORY=o/r "$@" >"$f"; }
 env_with env-persist PERSIST=1
 PENV="$WORK/env-persist"
 PRUN=(run --repo "$PREPO" --name cb --env-file "$PENV" --no-restart --no-kindex)
@@ -764,6 +766,82 @@ if selected "$L"; then
   env_with env-named GITHUB_REPOSITORY=o/r PERSIST=1
   launch "$L" 0 -- -- run --repo "$PREPO" --env-file "$WORK/env-named" --no-kindex
   expect "$L" 0 -- "/state/claudebox--o--r/claude:/claudebox-state" "!PERSIST=0"
+fi
+
+# --- Inferring GITHUB_REPOSITORY from the origin remote ----------------------
+RREPO="$WORK/remote-repo"; git init -q "$RREPO"; git -C "$RREPO" remote add origin x
+BLANK="$WORK/env-blank"; printf 'GITHUB_REPOSITORY=\n' >"$BLANK"
+# from_remote URL [launcher args...] : a run whose env file names no repo.
+from_remote() {
+  local url="$1"; shift
+  git -C "$RREPO" remote set-url origin "$url"
+  launch "$L" 0 -- -- run --repo "$RREPO" --env-file "$BLANK" --no-kindex "$@"
+}
+
+for url in git@github.com:Own-er/re.po.git https://github.com/Own-er/re.po \
+           https://user@GitHub.com/Own-er/re.po.git/ ssh://git@github.com:22/Own-er/re.po.git \
+           ssh://git@ssh.github.com:443/Own-er/re.po.git work:Own-er/re.po.git git@gh-work:Own-er/re.po; do
+  L="infer repo: $url"
+  if selected "$L"; then
+    from_remote "$url"
+    expect "$L" 0 -- "-e GITHUB_REPOSITORY=Own-er/re.po " "repository: Own-er/re.po" \
+      "--name claudebox--Own-er--re.po"
+  fi
+done
+
+for url in git@gitlab.com:o/r.git https://github.com.evil.example/o/r https://localhost/o/r \
+           /srv/git/r.git srv/r file:///o/r https://github.com/o/r/extra https://github.com/o; do
+  L="infer repo: refuses $url"
+  if selected "$L"; then
+    from_remote "$url" --name cb
+    expect "$L" 1 -- "ERROR:" "GITHUB_REPOSITORY" "!docker run"
+  fi
+done
+
+L="infer repo: the env file's value wins"
+if selected "$L"; then
+  git -C "$RREPO" remote set-url origin git@github.com:fork/r.git
+  launch "$L" 0 -- -- run --repo "$RREPO" --env-file "$ENVF" --no-kindex
+  expect "$L" 0 -- "--name claudebox--o--r" "!-e GITHUB_REPOSITORY" "!repository:"
+fi
+
+L="infer repo: a quoted empty value counts as unset"
+if selected "$L"; then
+  printf 'GITHUB_REPOSITORY=""\n' >"$WORK/env-quoted"
+  git -C "$RREPO" remote set-url origin git@github.com:a/b.git
+  launch "$L" 0 -- -- run --repo "$RREPO" --env-file "$WORK/env-quoted" --no-kindex
+  expect "$L" 0 -- "-e GITHUB_REPOSITORY=a/b"
+fi
+
+L="infer repo: a bare name docker fills from the host's environment wins"
+if selected "$L"; then
+  printf 'GITHUB_REPOSITORY\n' >"$WORK/env-bare"
+  git -C "$RREPO" remote set-url origin git@github.com:a/b.git
+  launch "$L" 0 -- GITHUB_REPOSITORY=o/r -- run --repo "$RREPO" --env-file "$WORK/env-bare" --no-kindex
+  expect "$L" 0 -- "--name claudebox--o--r" "!-e GITHUB_REPOSITORY"
+fi
+
+L="infer repo: --name does not switch it off, and test gets it too"
+if selected "$L"; then
+  from_remote git@github.com:a/b.git --name cb
+  cp "$WORK/out" "$WORK/out1"
+  launch "$L" 0 -- -- test --repo "$RREPO" --env-file "$BLANK" --no-kindex
+  grep -q -- '-e GITHUB_REPOSITORY=a/b' "$WORK/out1" || echo "RUN DID NOT GET IT" >>"$WORK/out"
+  expect "$L" 0 -- "-e GITHUB_REPOSITORY=a/b" "!RUN DID NOT GET IT"
+fi
+
+L="infer repo: git's URL rewrites are applied"
+if selected "$L"; then
+  printf '[url "git@github.com:"]\n\tinsteadOf = gh:\n' >"$WORK/.gitconfig"
+  from_remote gh:a/b
+  rm "$WORK/.gitconfig"
+  expect "$L" 0 -- "-e GITHUB_REPOSITORY=a/b"
+fi
+
+L="infer repo: not under --no-repo"
+if selected "$L"; then
+  launch "$L" 0 -- -- run --no-repo --name cb --env-file "$BLANK"
+  expect "$L" 1 -- "ERROR:" "GITHUB_REPOSITORY" "--no-repo"
 fi
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"

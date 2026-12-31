@@ -339,27 +339,72 @@ resolve_repo() {
   announce "repo: $REPO (inferred from current directory)"
 }
 
+# GITHUB_REPOSITORY as the env file gives it, or nothing. A bare name with no
+# '=' is docker's way of asking for the host's own value.
+env_file_repo() {
+  [ -f "$ENV_FILE" ] || return 0
+  if grep -qE '^GITHUB_REPOSITORY[[:space:]]*$' "$ENV_FILE" && [ -n "${GITHUB_REPOSITORY:-}" ]; then
+    printf '%s' "$GITHUB_REPOSITORY"
+    return 0
+  fi
+  sed -n -E 's/^[[:space:]]*GITHUB_REPOSITORY[[:space:]]*=[[:space:]]*//p' "$ENV_FILE" \
+    | tail -n1 | sed -E 's/^["'\'']//; s/["'\'']?[[:space:]]*$//'
+}
+
+# owner/repo from the repo's 'origin' remote, or nothing. `git remote get-url`
+# applies the operator's insteadOf rewrites, which the container can't see.
+origin_slug() {
+  local url slug
+  url="$(git -C "$REPO" remote get-url origin 2>/dev/null || true)"
+  slug="$(printf '%s' "$url" | sed -E 's#^[^/:]+:([^/])#\1#; s#^[a-zA-Z]+://[^/]+/##; s#/+$##; s#\.git$##')"
+  printf '%s' "$slug" | grep -E '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' || true
+}
+
+# Whether 'origin' is on GitHub: github.com itself, or an SSH host alias, which
+# has no dot in it and could stand for anything. A wrong guess reviews nothing,
+# since the token won't open a repo that isn't there.
+origin_is_github() {
+  local url host
+  url="$(git -C "$REPO" remote get-url origin 2>/dev/null || true)"
+  case "$url" in
+    https://*|http://*|ssh://*) host="${url#*://}"; host="${host%%/*}" ;;
+    /*|./*|../*|*://*) return 1 ;;
+    *:*) host="${url%%:*}" ;;
+    *) return 1 ;;
+  esac
+  host="${host##*@}"; host="${host%%:*}"
+  case "$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')" in
+    github.com|www.github.com|ssh.github.com) return 0 ;;
+    ''|*.*) return 1 ;;
+  esac
+  case "$url" in http*) return 1 ;; esac
+}
+
+# Tell the container which repo to review when the env file doesn't. Dies rather
+# than leaving it to the entrypoint, whose error a detached container repeats on
+# every restart where nobody is looking.
+pass_repository() {
+  local slug=""
+  [ -z "$(env_file_repo)" ] || return 0
+  [ "$MOUNT_REPO" = 1 ] || die "GITHUB_REPOSITORY is not set in '$ENV_FILE'. It is only worked out from a mounted repo, so set it (owner/repo) to use --no-repo."
+  if origin_is_github; then slug="$(origin_slug)"; fi
+  [ -n "$slug" ] || die "GITHUB_REPOSITORY is not set in '$ENV_FILE', and the 'origin' remote of '$REPO' doesn't name a GitHub repo. Set it to owner/repo."
+  RUN_FLAGS+=(-e "GITHUB_REPOSITORY=$slug")
+  announce "repository: $slug (from the origin remote of $REPO)"
+}
+
 # Derive NAME=claudebox--<org>--<repo> from GITHUB_REPOSITORY in the env file,
 # else the repo's git 'origin' remote, else die. Skipped when --name was given.
 derive_name() {
   [ "$NAME_EXPLICIT" = 1 ] && return 0
-  local slug="" src="" url=""
-  if [ -f "$ENV_FILE" ]; then
-    slug="$(sed -n -E 's/^[[:space:]]*GITHUB_REPOSITORY[[:space:]]*=[[:space:]]*//p' "$ENV_FILE" \
-            | tail -n1 | sed -E 's/^["'\'']//; s/["'\'']?[[:space:]]*$//')"
-    # Only accept a well-formed org/repo (same guard as the git-remote path
-    # below); this rejects e.g. a value with a trailing inline comment and lets
-    # derivation fall through to the git remote rather than build a bad name.
-    printf '%s' "$slug" | grep -qE '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' || slug=""
-    [ -n "$slug" ] && src="env file $ENV_FILE"
-  fi
+  local slug src
+  # Only a well-formed owner/repo names a container; anything else in the env
+  # file (a trailing comment, say) falls through to the remote.
+  slug="$(env_file_repo | grep -E '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' || true)"
+  src="env file $ENV_FILE"
   if [ -z "$slug" ]; then
-    url="$(git -C "$REPO" remote get-url origin 2>/dev/null || true)"
-    if [ -n "$url" ]; then
-      slug="$(printf '%s' "$url" | sed -E 's#^git@[^:]+:##; s#^[a-zA-Z]+://[^/]+/##; s#\.git$##')"
-      printf '%s' "$slug" | grep -qE '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' || slug=""
-      [ -n "$slug" ] && src="git remote of $REPO"
-    fi
+    slug="$(origin_slug)"
+    src="git remote of $REPO"
   fi
   [ -n "$slug" ] || die "can't determine org/repo for the container name (no GITHUB_REPOSITORY in '$ENV_FILE' and no usable git 'origin' remote in '$REPO'). Pass --name, or set GITHUB_REPOSITORY."
   NAME="claudebox--$(printf '%s' "$slug" | sed 's#/#--#g')"
@@ -536,6 +581,7 @@ build_run_flags() {
     fi
     RUN_FLAGS+=(-v "$repo_abs/.git:/repo/.git:ro")
   fi
+  pass_repository
 
   resolve_kindex
   [ -z "$KINDEX_MOUNT" ] || RUN_FLAGS+=(-v "$KINDEX_MOUNT:/kindex-src:ro")

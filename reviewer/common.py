@@ -13,6 +13,10 @@ from dataclasses import dataclass
 from typing import NoReturn, Optional, TextIO
 
 
+# The levels EFFORT takes, lowest first. All three agents know these names.
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
 class ConfigError(Exception):
     """Startup misconfiguration. Caught at the top level and turned into die()."""
 

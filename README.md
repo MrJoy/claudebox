@@ -89,7 +89,7 @@ Claude Code only speaks Anthropic's API, so this provider runs the same bundled 
 
 The translator talks to OpenAI over the **Responses API**, the opposite of `workersai`. `gpt-6.1-sol` only calls tools over Responses, and Chat Completions serves it only for requests without tools. There's no normalizer either, because OpenAI accepts the message shape the Kimi models reject.
 
-Any `REVIEW_MODEL` that calls tools over the Responses API should work. LiteLLM 1.95.0 has no entry for the gpt-6 family, so a reasoning effort the model doesn't list gets rounded to one it does (`max` and `xhigh` to `high`, `minimal` to `low`). Run `claudebox.sh test` against a model before you leave it unattended.
+Any `REVIEW_MODEL` that calls tools over the Responses API should work. Run `claudebox.sh test` against a model before you leave it unattended.
 
 ### Cloudflare AI Gateway
 
@@ -259,6 +259,8 @@ infers everything from the cwd, announcing each inference loudly:
   directory, so a repo can carry its own claudebox credentials in `.env.claudebox` without
   disturbing the project's own `.env`. Override with `--env-file PATH`.
 - **Repo:** defaults to the current directory (override with `--repo PATH`).
+- **Repository to review:** `GITHUB_REPOSITORY` from the env file, or the repo's `origin` remote
+  when the env file leaves it empty. See [Which repository](#which-repository).
 - **Container name:** derived as `claudebox--<org>--<repo>` from `GITHUB_REPOSITORY` (in the
   env file) or the repo's git `origin` remote — e.g. `claudebox--mrjoy--hordes-of-orcs-next`.
   This is what lets several claudeboxes run at once, one per repo. Override with `--name`.
@@ -460,8 +462,29 @@ The real deliverable, of course, is on GitHub — the comments it posts. Watch t
 All configuration is via environment variables — see `.env.example`. Always required:
 
 - `GITHUB_TOKEN`
-- `GITHUB_REPOSITORY`
+- `GITHUB_REPOSITORY` (`owner/repo`), unless `claudebox.sh` can take it from the mounted repo's `origin` remote (see [below](#which-repository))
 - exactly one PR selector (see [PR selection](#pr-selection) below)
+
+### Which repository
+
+With `GITHUB_REPOSITORY` unset or empty, the launcher reads `owner/repo` from the mounted repo's `origin` remote, prints it, and passes it to the container. It accepts HTTPS and SSH URLs on `github.com`, and SSH host aliases such as `git@work:owner/repo`. A remote on any other host stops it with an error. A value in the env file always wins.
+
+Set it yourself in three cases: `origin` is your fork and the PRs are on the upstream repo, you use `--no-repo`, or you run `docker` without the launcher.
+
+### Reasoning effort
+
+`EFFORT` takes `low`, `medium`, `high`, `xhigh` or `max` for every agent and provider. Anything else stops the container at startup.
+
+| Setup | Asked for when `EFFORT` is unset |
+| --- | --- |
+| Claude Code, most models | `high` |
+| `PROVIDER=workersai` | nothing, so Cloudflare's default (`max` for glm-5.2) |
+| `AGENT=codex` with `gpt-6.1-sol` | `low` |
+| `AGENT=dsh` | nothing, so Ollama's default |
+
+What a level does is up to the model. Older Claude models such as Sonnet 4.5 ignore it, and Cloudflare's glm-5.2 only has `high` and `max`, so it treats `low` and `medium` as `high`. Try a level with `claudebox.sh test` before you leave it running, because a provider can also refuse one it doesn't know. Under `AGENT=dsh` a session keeps the last level it was given, so after you remove `EFFORT`, sessions kept with `PERSIST=1` stay at the old level until they're replaced.
+
+### Providers and options
 
 Provider selection and its credential (see [Choosing a provider](#choosing-a-provider)):
 
@@ -471,6 +494,7 @@ Provider selection and its credential (see [Choosing a provider](#choosing-a-pro
 Optional:
 
 - `REVIEW_MODEL` (provider-specific default; **required** for `PROVIDER=custom` and `PROVIDER=cloudflare`)
+- `EFFORT` (`low`, `medium`, `high`, `xhigh` or `max`; unset leaves it to the agent) — how hard the model reasons; see [Reasoning effort](#reasoning-effort)
 - `ANTHROPIC_CUSTOM_HEADERS` (optional on any provider; **required** for `GATEWAY_UPSTREAM=bedrock`/`vertex`) — extra request headers, `Name: value` per line
 - `REVIEW_INTERVAL_SECONDS` (default `60`) — how often the reviewer polls; a poll that finds nothing changed costs one `gh` call, not a review, so this is a poll interval and not the delay between reviews
 - `REVIEW_ON_CHANGE` (default on) — `0` reviews every candidate PR on every poll, the whole-cadence behavior from before change-driven re-review existed

@@ -44,6 +44,9 @@ STUB = textwrap.dedent('''\
     messages = history + [{{"role": "user", "content": prompt}},
                           {{"role": "user", "content": "a reminder of its own"}}]
     tools = a[a.index("--tools") + 1].split(",") + ["DeferredToolPlaceholder"]
+    effort = a[a.index("--effort") + 1]
+    if here == "ignores-the-effort":
+        effort = "high"
     if here == "offers-more-tools":
         tools.append("Write")
     if here in ("Bash", "Read"):
@@ -55,6 +58,7 @@ STUB = textwrap.dedent('''\
     ask({{"messages": [{{"role": "user", "content": "a title, please"}}]}})
     if HOW != "asks-for-nothing":
       ask({{"system": [{{"type": "text", "text": "base " + persona}}], "messages": messages,
+          "output_config": {{"effort": effort}},
           "tools": [{{"name": t}} for t in tools]}})
     json.dump(messages + [{{"role": "assistant", "content": "ok"}}], open(record, "w"))
     if HOW != "names-no-session":
@@ -92,6 +96,8 @@ class CheckCliTest(unittest.TestCase):
                 (f"{name}: drops-the-prompt", f"a {name} pass does not carry the prompt"),
                 (f"{name}: offers-more-tools",
                  f"a {name} pass is offered tools --tools left out: Write"),
+                (f"{name}: ignores-the-effort",
+                 f"a {name} pass does not ask for the effort it was given"),
                 (f"{name}: Bash", f"a {name} pass is not offered Bash and Read"),
                 (f"{name}: Read", f"a {name} pass is not offered Bash and Read"),
             ]
