@@ -160,6 +160,7 @@ def build_argv(
     persona_prompt: str,
     mcp_args: List[str],
     prompt: str,
+    effort: str = "",
 ) -> List[str]:
     """The claude invocation.
 
@@ -185,6 +186,8 @@ def build_argv(
         "--append-system-prompt", persona_prompt,
         "--tools", ",".join(REVIEW_TOOLS),
     ]
+    if effort:
+        argv += ["--effort", effort]
     argv += list(mcp_args)
     argv += ["--", prompt]
     return argv
@@ -209,9 +212,10 @@ def run_pass(
     model: str,
     mcp_args: List[str],
     cwd: str,
+    effort: str = "",
     popen: Callable[..., Any] = subprocess.Popen,
 ) -> PassResult:
-    argv = build_argv(session_id, model, persona_prompt, mcp_args, prompt)
+    argv = build_argv(session_id, model, persona_prompt, mcp_args, prompt, effort)
     recovered = session_id
     api_error = ""
 

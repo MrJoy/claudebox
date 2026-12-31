@@ -29,6 +29,7 @@ import passes  # noqa: E402
 
 PERSONA = "CHECK-PERSONA"
 FIRST, SECOND = "CHECK-ROUND-1", "CHECK-ROUND-2"
+EFFORT = "low"  # Not what a pass gets without asking, which is high.
 TIMEOUT_SECONDS = 60
 
 
@@ -40,6 +41,8 @@ def problems(first: Dict[str, Any], second: Dict[str, Any]) -> List[str]:
             out.append(f"a {name} pass does not carry the persona in its system prompt")
         if prompt not in json.dumps(body.get("messages")):
             out.append(f"a {name} pass does not carry the prompt it was given")
+        if (body.get("output_config") or {}).get("effort") != EFFORT:
+            out.append(f"a {name} pass does not ask for the effort it was given")
         tools = {t.get("name") for t in body.get("tools") or []}
         if not {"Bash", "Read"} <= tools:
             out.append(f"a {name} pass is not offered Bash and Read")
@@ -102,7 +105,7 @@ def _run(session_id: Optional[str], prompt: str, mcp_config: str,
     """(session id, what went wrong) for one pass."""
     argv = passes.build_argv(
         session_id, "claude-check", PERSONA,
-        ["--strict-mcp-config", "--mcp-config", mcp_config], prompt)
+        ["--strict-mcp-config", "--mcp-config", mcp_config], prompt, EFFORT)
     try:
         done = subprocess.run(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=TIMEOUT_SECONDS)

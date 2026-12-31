@@ -54,7 +54,7 @@ strip_surrounding_quotes() {
 
 # Do this before anything reads these values.
 strip_surrounding_quotes \
-  AGENT PROVIDER GATEWAY_UPSTREAM REVIEW_MODEL \
+  AGENT PROVIDER GATEWAY_UPSTREAM REVIEW_MODEL EFFORT \
   ANTHROPIC_BASE_URL ANTHROPIC_BEDROCK_BASE_URL ANTHROPIC_VERTEX_BASE_URL \
   ANTHROPIC_VERTEX_PROJECT_ID CLOUD_ML_REGION ANTHROPIC_CUSTOM_HEADERS \
   ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN OLLAMA_API_KEY \
@@ -531,6 +531,18 @@ write_litellm_config() {
     printf '      model: %s\n' "$(jq -rn --arg v "openai/$model" '$v|@json')"
     printf '      api_base: %s\n' "$(jq -rn --arg v "$api_base" '$v|@json')"
     printf '      api_key: os.environ/%s\n' "$key_var"
+    if [ -n "${EFFORT:-}" ]; then
+      # On the chat route LiteLLM drops reasoning_effort for a model it doesn't
+      # know, and on both routes it lowers xhigh and max to high unless the
+      # entry says the model takes them (measured on 1.95.0). It has no entry
+      # for @cf/ models or the gpt-6 family. What the model does with a level it
+      # doesn't have is the provider's business.
+      [ "$api" != chat ] || printf '      allowed_openai_params: ["reasoning_effort"]\n'
+      printf '    model_info:\n'
+      printf '      supports_reasoning: true\n'
+      printf '      supports_xhigh_reasoning_effort: true\n'
+      printf '      supports_max_reasoning_effort: true\n'
+    fi
     printf 'general_settings:\n'
     # Without a master key the proxy would accept unauthenticated requests from
     # anything that can reach the port. Loopback-only makes that a small window,
@@ -879,6 +891,8 @@ export ANTHROPIC_DEFAULT_SONNET_MODEL="$REVIEW_MODEL"
 export ANTHROPIC_DEFAULT_HAIKU_MODEL="$REVIEW_MODEL"
 # Deprecated alias for the small/fast model; set too for older code paths.
 export ANTHROPIC_SMALL_FAST_MODEL="$REVIEW_MODEL"
+# Outranks the --effort flag a pass gets (measured), so EFFORT has to be alone.
+[ -z "${EFFORT:-}" ] || unset CLAUDE_CODE_EFFORT_LEVEL
 fi  # AGENT = claude
 
 # --- Optional kindex knowledge graph ----------------------------------------
@@ -1070,5 +1084,5 @@ export REVIEW_INTERVAL_SECONDS
 export LIMIT_BACKOFF_SECONDS
 export MAX_PASSES_PER_SESSION
 
-log "Reviewer ready. repo=$GITHUB_REPOSITORY provider=$PROVIDER_LABEL model=$REVIEW_MODEL interval=${REVIEW_INTERVAL_SECONDS}s"
+log "Reviewer ready. repo=$GITHUB_REPOSITORY provider=$PROVIDER_LABEL model=$REVIEW_MODEL${EFFORT:+ effort=$EFFORT} interval=${REVIEW_INTERVAL_SECONDS}s"
 exec python3 "$SUPERVISOR_MAIN"

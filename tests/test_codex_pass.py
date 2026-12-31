@@ -78,6 +78,14 @@ class ArgvTest(unittest.TestCase):
                 self.assertEqual(argv[i - 1], "-c")
                 self.assertLess(i, argv.index("--"))
 
+    def test_effort_is_set_on_both_shapes(self):
+        for sid in (None, "T1"):
+            argv = codex_pass.build_argv(sid, "m", "P", "x", effort="xhigh")
+            i = argv.index('model_reasoning_effort="xhigh"')
+            self.assertEqual(argv[i - 1], "-c")
+            self.assertLess(i, argv.index("--"))
+            self.assertFalse(any("effort" in a for a in codex_pass.build_argv(sid, "m", "P", "x")))
+
     def test_never_bypasses_hook_trust(self):
         for sid in (None, "T1"):
             self.assertNotIn("--dangerously-bypass-hook-trust",

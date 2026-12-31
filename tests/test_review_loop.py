@@ -1281,6 +1281,37 @@ class CheckModeTest(unittest.TestCase):
         self.assertIn("--dry-run", err)
 
 
+class ParseEffortTest(unittest.TestCase):
+    def test_unset_and_empty_are_no_effort(self):
+        self.assertEqual(review_loop.parse_effort({}), "")
+        self.assertEqual(review_loop.parse_effort({"EFFORT": ""}), "")
+
+    def test_each_level(self):
+        for level in ("low", "medium", "high", "xhigh", "max"):
+            self.assertEqual(review_loop.parse_effort({"EFFORT": level}), level)
+
+    def test_anything_else_is_refused(self):
+        # Codex sends an unknown level to the API as it is.
+        for raw in ("hihg", "High", "high ", "none", "3"):
+            with self.assertRaisesRegex(ConfigError, "EFFORT"):
+                review_loop.parse_effort({"EFFORT": raw})
+
+    def test_preflight_refuses_it(self):
+        with self.assertRaisesRegex(ConfigError, "EFFORT"):
+            review_loop.preflight(preflight_env(EFFORT="hihg"))
+
+    def test_every_agent_is_handed_it(self):
+        for agent, module in (("claude", review_loop.passes), ("codex", review_loop.codex_pass),
+                              ("dsh", review_loop.dsh_pass)):
+            s = review_loop.Supervisor(
+                personas={"code": ["sage"], "plan": []}, persona_prompts={("code", "sage"): "P"},
+                review_prompts={"code": "r"}, followup_prompts={"code": "f"}, model="m",
+                mcp_args=[], cwd="/", max_passes_per_session=0, agent=agent, effort="low")
+            with mock.patch.object(module, "run_pass", return_value=ok("S")) as run:
+                s._run_one(Pair(1, "code", "sage"), "x", None)
+            self.assertEqual(run.call_args.kwargs["effort"], "low", agent)
+
+
 class ParseAgentTest(unittest.TestCase):
     def test_unset_is_claude(self):
         self.assertEqual(review_loop.parse_agent({}), "claude")

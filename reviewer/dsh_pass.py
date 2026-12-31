@@ -30,7 +30,7 @@ import tempfile
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 import passes
-from common import ConfigError, Pair, log
+from common import EFFORTS, ConfigError, Pair, log
 
 STATIC_PATCH = "/opt/claudebox/dsh/claudebox.patch.yml"
 OLLAMA_BASE_URL = "https://ollama.com/v1"
@@ -39,6 +39,12 @@ PROVIDER_ID = "ollama"
 # dsh-headless's own persona prefix, restated: a patch replaces an entry's
 # config wholesale, so setting the suffix alone would drop it.
 PERSONA_PREFIX = "You are a coding agent powered by the {{model}} model."
+
+# dsh refuses a level its model entry does not declare, and a resumed session
+# keeps the last level it was given (both measured). So all of them are declared
+# on every pass, EFFORT or not: a session that ran with one still resumes after
+# the operator takes it away. Declaring them changes nothing in the request.
+REASONING_EFFORTS = {level: level for level in EFFORTS}
 
 _WHITESPACE = re.compile(r"[\n\t ]+")
 
@@ -75,21 +81,24 @@ def template_problem(text: str) -> str:
     return ""
 
 
-def pass_patch(model: str, persona_prompt: str) -> str:
-    """The pass file: provider, model, persona.
+def pass_patch(model: str, persona_prompt: str, effort: str = "") -> str:
+    """The pass file: provider, model, effort, persona.
 
     JSON, because JSON is YAML and json.dumps quotes every string, so no
     persona text can turn into YAML structure. ensure_ascii keeps it to escapes
     YAML's double-quoted scalars read the same way.
     """
+    selection = {"provider": PROVIDER_ID, "model": model}
+    if effort:
+        selection["reasoningEffort"] = effort
     entries = [
         {"id": "llm-pi-ai", "config": {"providers": {PROVIDER_ID: {
             "apiKeyEnv": "OLLAMA_API_KEY",
             "api": "openai-completions",
             "baseURL": OLLAMA_BASE_URL,
-            "models": [{"id": model}],
+            "models": [{"id": model, "reasoningEfforts": REASONING_EFFORTS}],
         }}}},
-        {"id": "agent-default-model", "config": {"provider": PROVIDER_ID, "model": model}},
+        {"id": "agent-default-model", "config": selection},
         {"id": "system-prompt", "config": {
             "personaPrefix": PERSONA_PREFIX,
             "personaSuffix": persona_prompt,
@@ -195,6 +204,7 @@ def run_pass(
     model: str,
     cwd: str,
     mcp_args: Sequence[str] = (),
+    effort: str = "",
     popen: Callable[..., Any] = subprocess.Popen,
 ) -> passes.PassResult:
     recovered = session_id
@@ -206,7 +216,7 @@ def run_pass(
         pass_file = os.path.join(tmp, "pass.yml")
         fd = os.open(pass_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(pass_patch(model, persona_prompt))
+            fh.write(pass_patch(model, persona_prompt, effort))
         argv = build_argv(session_id, pass_file, prompt, mcp_args)
 
         with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as errfile:

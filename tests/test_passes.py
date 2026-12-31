@@ -444,6 +444,18 @@ class ArgvTest(unittest.TestCase):
         self.assertEqual(argv[-2:], ["--", "the prompt"])
 
 
+class EffortTest(unittest.TestCase):
+    def test_effort_is_a_flag_before_the_separator(self):
+        for sid in (None, "S1"):
+            argv = passes.build_argv(sid, "m", "p", ["--strict-mcp-config"], "x", effort="low")
+            i = argv.index("--effort")
+            self.assertEqual(argv[i + 1], "low")
+            self.assertLess(i, argv.index("--"))
+
+    def test_no_effort_is_no_flag(self):
+        self.assertNotIn("--effort", passes.build_argv(None, "m", "p", [], "x"))
+
+
 class ReviewToolsTest(unittest.TestCase):
     def _tools(self, sid):
         argv = passes.build_argv(sid, "m", "p", ["--strict-mcp-config"], "x")

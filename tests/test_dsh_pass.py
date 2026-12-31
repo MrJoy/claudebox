@@ -67,9 +67,17 @@ class PassPatchTest(unittest.TestCase):
         self.assertEqual(provider["baseURL"], "https://ollama.com/v1")
         self.assertEqual(provider["apiKeyEnv"], "OLLAMA_API_KEY")
         self.assertEqual(provider["api"], "openai-completions")
-        self.assertEqual(provider["models"], [{"id": "deepseek-x:1"}])
+        # Declared with or without EFFORT: a session keeps the last level it was
+        # given, and dsh fails a resume at a level the model does not declare.
+        self.assertEqual(provider["models"], [{"id": "deepseek-x:1", "reasoningEfforts": {
+            "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max"}}])
         self.assertEqual(e["agent-default-model"]["config"],
                          {"provider": "ollama", "model": "deepseek-x:1"})
+
+    def test_effort_goes_with_the_model_selection(self):
+        e = {x["id"]: x for x in json.loads(dsh_pass.pass_patch("m", "P", "max"))}
+        self.assertEqual(e["agent-default-model"]["config"],
+                         {"provider": "ollama", "model": "m", "reasoningEffort": "max"})
 
     def test_the_key_itself_is_never_written(self):
         self.assertNotIn("Bearer", dsh_pass.pass_patch("m", "P"))

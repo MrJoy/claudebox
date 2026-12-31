@@ -37,7 +37,7 @@ import prompts as prompts_mod
 import providers
 import repo_config
 import signals as signals_mod
-from common import ConfigError, Pair, die, log
+from common import EFFORTS, ConfigError, Pair, die, log
 from decisions import Decider, Group
 from state import MemoryStateStore, StateStore
 from state_file import SESSIONS_NAME, FileStateStore, SessionFiles
@@ -75,6 +75,18 @@ def parse_agent(env: Mapping[str, str]) -> str:
     if agent not in AGENTS:
         raise ConfigError(f"unknown AGENT='{agent}'; use one of: " + ", ".join(AGENTS) + ".")
     return agent
+
+
+def parse_effort(env: Mapping[str, str]) -> str:
+    """EFFORT, validated. "" leaves the agent its own default.
+
+    Checked here because the agents disagree about a bad one: Claude Code warns
+    and ignores it, Codex sends it to the API, dsh fails the pass.
+    """
+    effort = env.get("EFFORT", "")
+    if effort and effort not in EFFORTS:
+        raise ConfigError(f"unknown EFFORT='{effort}'; use one of: " + ", ".join(EFFORTS) + ".")
+    return effort
 
 
 def parse_max_concurrent(env: Mapping[str, str]) -> int:
@@ -441,8 +453,10 @@ class Supervisor:
         session_max_idle: int = 0,
         clock: Callable[[], float] = time.time,
         state: Optional[StateStore] = None,
+        effort: str = "",
     ):
         self.agent = agent
+        self.effort = effort
         # The supervisor's one comment. Both or neither: with either missing,
         # a clean round posts nothing, which is how the unit tests that do not
         # concern it stay off GitHub.
@@ -646,6 +660,7 @@ class Supervisor:
                     session_id=session_id,
                     persona_prompt=self.system_prompt_for(pair),
                     model=self.model,
+                    effort=self.effort,
                     mcp_args=self.mcp_args,
                     cwd=self.cwd,
                 )
@@ -661,6 +676,7 @@ class Supervisor:
                 session_id=session_id,
                 persona_prompt=self.decider.persona_prompt_for(pair),
                 model=self.model,
+                effort=self.effort,
                 mcp_args=self.mcp_args,
                 cwd=self.cwd,
             )
@@ -975,6 +991,7 @@ def preflight(env: Mapping[str, str]) -> Tuple[str, Dict[str, List[personas_mod.
     point: nothing entrypoint.sh exports on its way to the exec.
     """
     parse_agent(env)
+    parse_effort(env)
     selector = gh.resolve_pr_selection(env)
     persona_dir = env.get("PERSONA_DIR") or "/opt/claudebox/personas"
     resolved = {
@@ -1154,6 +1171,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         persona_phases={(m, p.id): p.phase for m, ps in resolved.items() for p in ps},
         plan_max_rounds=plan_max_rounds,
         agent=agent,
+        effort=parse_effort(env),
         # subprocess.run is looked up per call, not bound here, so a test
         # that stubs it reaches these too.
         own_comments=lambda n, mode: gh.own_comments(n, env, mode, run=subprocess.run),

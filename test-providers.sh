@@ -181,7 +181,7 @@ cat >"$BIN/claude" <<'STUB'
            ANTHROPIC_MODEL ANTHROPIC_DEFAULT_FABLE_MODEL \
            ANTHROPIC_DEFAULT_OPUS_MODEL ANTHROPIC_DEFAULT_SONNET_MODEL \
            ANTHROPIC_DEFAULT_HAIKU_MODEL ANTHROPIC_SMALL_FAST_MODEL \
-           VOYAGE_API_KEY CLOUDFLARE_API_TOKEN OPENAI_API_KEY; do
+           VOYAGE_API_KEY CLOUDFLARE_API_TOKEN OPENAI_API_KEY CLAUDE_CODE_EFFORT_LEVEL; do
     # Escape newlines back to a literal \n: ANTHROPIC_CUSTOM_HEADERS is genuinely
     # multi-line, and one dump line per variable keeps the assertions greppable.
     # Backslashes are escaped FIRST, so a real newline (dumped as \n) can't be
@@ -730,6 +730,35 @@ refuses "workersai: translator missing from the image" "LiteLLM translator" \
   -- PROVIDER=workersai CLOUDFLARE_ACCOUNT_ID=acct CLOUDFLARE_API_TOKEN=cftok \
      LITELLM_BIN=/nonexistent/litellm
 
+# --- EFFORT -----------------------------------------------------------------
+# CLAUDE_CODE_EFFORT_LEVEL outranks --effort inside Claude Code (measured), so a
+# leftover one would quietly win.
+wires "effort: reaches claude as a flag, and nothing outranks it" \
+  OLLAMA_API_KEY=k EFFORT=low CLAUDE_CODE_EFFORT_LEVEL=max \
+  -- ARGV:'--effort low' CLAUDE_CODE_EFFORT_LEVEL='<unset>' LOG:'effort=low'
+wires "effort: unset leaves everything as it was" \
+  OLLAMA_API_KEY=k CLAUDE_CODE_EFFORT_LEVEL=max \
+  -- NOARGV:'--effort' CLAUDE_CODE_EFFORT_LEVEL=max NOLOG:'effort='
+wires "effort: a quoted value is unwrapped" \
+  OLLAMA_API_KEY=k EFFORT='"high"' -- ARGV:'--effort high'
+refuses "effort: an unknown level" "EFFORT" -- OLLAMA_API_KEY=k EFFORT=hihg
+# LiteLLM drops effort on the chat route, and lowers xhigh and max on both, for a
+# model it has no entry for.
+wires "effort: workersai tells the translator to pass it on" \
+  PROVIDER=workersai CLOUDFLARE_ACCOUNT_ID=acct CLOUDFLARE_API_TOKEN=cftok EFFORT=max \
+  -- CFG:'      allowed_openai_params: ["reasoning_effort"]' \
+     CFG:'      supports_max_reasoning_effort: true'
+wires "effort: openai tells the translator the model takes xhigh and max" \
+  PROVIDER=openai OPENAI_API_KEY=sk-oai EFFORT=xhigh \
+  -- CFG:'    model_info:' CFG:'      supports_xhigh_reasoning_effort: true' \
+     CFG:'      supports_max_reasoning_effort: true' NOCFG:allowed_openai_params
+wires "effort: unset leaves the translator's config alone" \
+  PROVIDER=workersai CLOUDFLARE_ACCOUNT_ID=acct CLOUDFLARE_API_TOKEN=cftok \
+  -- NOCFG:reasoning_effort NOCFG:model_info
+wires "effort: dsh gets it in the pass patch" \
+  AGENT=dsh OLLAMA_API_KEY=k EFFORT=high \
+  -- DUMP:'"reasoningEffort":"high"'
+
 # --- unknown provider -------------------------------------------------------
 refuses "unknown PROVIDER" "unknown PROVIDER" -- PROVIDER=azure
 
@@ -912,7 +941,7 @@ wires "dsh: PROVIDER is ignored, with a warning" \
   -- 'LOG:PROVIDER=custom is ignored under AGENT=dsh' ANTHROPIC_BASE_URL='<unset>'
 wires "dsh: REVIEW_MODEL overrides the default" \
   AGENT=dsh OLLAMA_API_KEY=k REVIEW_MODEL=glm-5.3 \
-  -- 'DUMP:"models":[{"id":"glm-5.3"}]' 'NODUMP:deepseek-v4.1-flash'
+  -- 'DUMP:"models":[{"id":"glm-5.3",' 'NODUMP:deepseek-v4.1-flash'
 wires "dsh: Linear goes into the MCP patch and out of the environment" \
   AGENT=dsh OLLAMA_API_KEY=k LINEAR_API_KEY=lin_x \
   -- LINEAR_API_KEY='<unset>' LINEAR_ENABLED=1 "DSH_MCP_PATCH=$WORK/home/dsh-mcp.patch.yml" \
